@@ -1,28 +1,32 @@
-// remote/main.c - Pat Pat handheld remote (Pico W, Wi-Fi station)
+// remote/main.c - Pat Pat remote: Bluetooth game controller -> Wi-Fi bridge (Pico 2 W)
 //
-// Wiring (physical pin numbers on the Pico W; see the breadboard drawing):
-//   pin 36 3V3(OUT) -> top + rail          pin 38 GND -> top - rail
+// A Bluetooth controller (EasySMX X15 / Xbox-style) pairs with this Pico. The Pico
+// turns its buttons into Pat Pat commands and sends them over Wi-Fi to the satellite,
+// exactly as the joystick version did (same packets, same retries, same safety).
+//
+// Wiring (physical pin numbers): only two status LEDs, no joystick or buttons.
 //   pin 13 GND      -> bottom - rail
-//   Joystick +5V pin -> top + rail (3.3 V!) Joystick GND -> pin 33 AGND
-//   Joystick VRx     -> pin 31 GP26 (ADC0)  Joystick VRy -> pin 32 GP27 (ADC1)
-//   Joystick SW      -> pin 21 GP16
-//   STOP  button     -> pin 16 GP12, diagonal leg -> top - rail
 //   Green LED: pin 19 GP14 -> 330R -> LED anode, cathode -> bottom - rail
-//              (on = linked, blinking = someone is patting the satellite)
+//              solid = satellite answering, blinking = someone is patting it
 //   Red   LED: pin 20 GP15 -> 330R -> LED anode, cathode -> bottom - rail
+//              solid = no Wi-Fi link to the satellite
+//              slow blink (1 Hz) = linked, but no controller connected
+//              short flash = STOP being sent
 //
-// Controls:
-//   stick left / right  -> turn CCW / CW, speed proportional (SET_RATE stream)
-//   flick stick up      -> AUTO   (light tracking)
-//   flick stick down    -> STOP
-//   press stick in (SW) -> DANCE
-//   STOP button         -> STOP   (dedicated, always works)
-//   hold stick pressed while powering up -> 1000-packet loss/latency bench test
+// Controller (Xbox layout):
+//   left stick left / right   -> turn CCW / CW, speed proportional (SET_RATE stream)
+//   LT / RT triggers          -> same, as an alternative (used when the stick is centred)
+//   B                         -> STOP
+//   Y                         -> AUTO (light tracking)
+//   A                         -> DANCE
+//   D-pad left / right        -> short nudge turn
+//   View (two squares)        -> 1000-packet loss/latency bench test
+// Feedback: a short buzz when a command is ACKed, a longer one when the satellite is patted.
 //
-// Threads (course protothreads):
-//   thread_input  10 ms : ADC + buttons -> filtered stick, flick + press events
+// Threads (course protothreads, core 0; Bluetooth + Wi-Fi run in the background):
+//   thread_input  10 ms : controller snapshot -> turn rate + button-press events
 //   thread_tx     50 ms : one packet per tick (event retry > manual rate > heartbeat)
-//   thread_link  100 ms : Wi-Fi (re)connect, status LEDs
+//   thread_link  100 ms : Wi-Fi (re)connect, status LEDs, rumble feedback
 //   thread_stats    5 s : packet loss + round-trip latency on serial
 #include <stdio.h>
 #include <string.h>
@@ -30,48 +34,29 @@
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "pico/rand.h"
-#include "hardware/adc.h"
 #include "lwip/udp.h"
 #include "lwip/pbuf.h"
 
+#include "gamepad.h"
 #include "config.h"
 #include "protocol.h"
 #include "pt_cornell_rp2040_v1_4.h"
 
 // ------------------------------------------------------------------ pins
-#define PIN_VRX       26   // ADC0
-#define PIN_VRY       27   // ADC1
-#define PIN_STICK_SW  16
-#define PIN_STOP      12
 #define PIN_LED_GREEN 14
 #define PIN_LED_RED   15
 
 // ------------------------------------------------------------------ tuning
 #define INVERT_X      0       // set 1 if pushing right turns the satellite left
-#define INVERT_Y      1       // KY-023 modules usually read LOWER when pushed up;
-                              // set 0 if flicking up sends STOP instead of AUTO
-#define ALPHA         0.2f    // exponential smoothing, higher = snappier
-#define DEADZONE      0.15f   // fraction of travel ignored around centre
-#define DEBOUNCE_US   25000
+#define DEADZONE      0.10f   // stick: fraction of travel ignored around centre
+#define TRIG_DEADZONE 0.08f   // triggers: ignore light resting pressure
 #define EVENT_TRIES   5       // one-shot commands resent until ACKed, max 5 times
 
-// A flick counts only if the stick is pushed mostly vertically, far enough,
-// for long enough. This stops a diagonal "turn left" from also sending STOP.
-#define FLICK_ON      0.70f   // |y| needed to trigger
-#define FLICK_OFF     0.30f   // |y| must fall below this before the next flick
-#define FLICK_MAX_X   0.35f   // |x| must stay below this (mostly vertical)
-#define FLICK_HOLD_US 120000  // held this long = deliberate, not a wobble
-
 // ------------------------------------------------------------------ input state
-typedef struct { uint ch; bool invert; uint16_t lo, mid, hi; float filt, out; } axis_t;
-static axis_t ax_x = {.ch = 0, .invert = INVERT_X};   // + = right
-static axis_t ax_y = {.ch = 1, .invert = INVERT_Y};   // + = up
-
-typedef struct { uint pin; bool stable; bool last_raw; uint64_t t_change; bool pressed_evt; } button_t;
-static button_t btn_stop = {PIN_STOP}, btn_stick = {PIN_STICK_SW};
-
-static bool flick_up_evt, flick_down_evt;
-static bool vertical_busy;     // stick is in a vertical flick: don't stream turn rate
+static gamepad_t pad;                  // latest controller snapshot
+static float     turn;                 // -1 .. +1 after dead zone (+ = clockwise)
+static uint32_t  pressed_evt;          // GP_* buttons pressed since the tx thread last looked
+static volatile bool ack_buzz;         // set when a one-shot command is ACKed
 
 // ------------------------------------------------------------------ link state
 static struct udp_pcb *tx_pcb, *rx_pcb;
@@ -95,76 +80,37 @@ static uint32_t rtt_hist[201];          // 1 ms bins, [200] = 200 ms or more
 static uint64_t rtt_sum_us, rtt_max_us;
 
 // ================================================================== input
-static uint16_t adc_read_ch(uint ch) { adc_select_input(ch); return adc_read(); }
-
-static void axis_calibrate(axis_t *a) {
-    uint32_t sum = 0;
-    for (int i = 0; i < 64; i++) { sum += adc_read_ch(a->ch); sleep_ms(2); }
-    a->mid = sum / 64;
-    // conservative initial travel; widened automatically as the stick is pushed
-    a->lo = a->mid > 1200 ? a->mid - 1200 : 0;
-    a->hi = a->mid + 1200 < 4095 ? a->mid + 1200 : 4095;
-}
-
-static float axis_normalize(axis_t *a, uint16_t raw) {
-    if (raw < a->lo) a->lo = raw;
-    if (raw > a->hi) a->hi = raw;
-    float v = raw >= a->mid ? (float)(raw - a->mid) / (float)(a->hi - a->mid + 1)
-                            : -(float)(a->mid - raw) / (float)(a->mid - a->lo + 1);
-    return a->invert ? -v : v;
-}
-
-static float apply_deadzone(float v) {
+static float apply_deadzone(float v, float dz) {
     float a = fabsf(v);
-    if (a < DEADZONE) return 0.0f;
-    a = (a - DEADZONE) / (1.0f - DEADZONE);   // rescale so output starts at 0
+    if (a < dz) return 0.0f;
+    a = (a - dz) / (1.0f - dz);               // rescale so output starts at 0
     if (a > 1.0f) a = 1.0f;
     return copysignf(a, v);
-}
-
-static void button_init(button_t *b) {
-    gpio_init(b->pin);
-    gpio_set_dir(b->pin, GPIO_IN);
-    gpio_pull_up(b->pin);               // released = 1, pressed = 0
-    b->stable = b->last_raw = false;
-}
-
-static void button_poll(button_t *b, uint64_t now) {
-    bool raw = !gpio_get(b->pin);       // true = pressed
-    if (raw != b->last_raw) { b->last_raw = raw; b->t_change = now; }
-    if (raw != b->stable && now - b->t_change >= DEBOUNCE_US) {
-        b->stable = raw;
-        if (raw) b->pressed_evt = true; // press edge only: holding does nothing more
-    }
 }
 
 static PT_THREAD(thread_input(struct pt *pt)) {
     PT_BEGIN(pt);
     PT_INTERVAL_INIT();
-    static uint64_t flick_since;
-    static int8_t   flick_dir;        // +1 up, -1 down, 0 none
-    static bool     flick_fired;
+    static uint32_t prev_buttons;
+    static bool     was_connected;
     while (1) {
-        uint64_t now = time_us_64();
-        axis_t *axes[2] = {&ax_x, &ax_y};
-        for (int i = 0; i < 2; i++) {
-            axis_t *a = axes[i];
-            a->filt = ALPHA * axis_normalize(a, adc_read_ch(a->ch)) + (1.0f - ALPHA) * a->filt;
-            a->out = apply_deadzone(a->filt);
+        gamepad_read(&pad);
+        if (pad.connected != was_connected) {
+            if (pad.connected) printf("controller: %s connected\n", gamepad_name());
+            else               printf("controller: disconnected (satellite stops within 0.3 s if it was turning)\n");
+            was_connected = pad.connected;
+            prev_buttons = pad.buttons;        // a button held while connecting is not a press
         }
-        button_poll(&btn_stop, now);
-        button_poll(&btn_stick, now);
+        // press edges only: holding a button sends one command
+        pressed_evt |= pad.buttons & ~prev_buttons;
+        prev_buttons = pad.buttons;
 
-        // --- vertical flick detection (AUTO up / STOP down) ---
-        float y = ax_y.filt, x = ax_x.filt;
-        int8_t dir = (fabsf(y) > FLICK_ON && fabsf(x) < FLICK_MAX_X) ? (y > 0 ? 1 : -1) : 0;
-        if (dir != flick_dir) { flick_dir = dir; flick_since = now; }
-        if (dir && !flick_fired && now - flick_since >= FLICK_HOLD_US) {
-            if (dir > 0) flick_up_evt = true; else flick_down_evt = true;
-            flick_fired = true;                       // one event per flick
+        float x = apply_deadzone(INVERT_X ? -pad.lx : pad.lx, DEADZONE);
+        if (x == 0.0f) {                       // stick centred: triggers can steer instead
+            float t = apply_deadzone(pad.rt, TRIG_DEADZONE) - apply_deadzone(pad.lt, TRIG_DEADZONE);
+            x = t;
         }
-        if (fabsf(y) < FLICK_OFF) flick_fired = false; // re-arm once back near centre
-        vertical_busy = fabsf(y) > FLICK_OFF && fabsf(y) > fabsf(x);
+        turn = pad.connected ? x : 0.0f;
         PT_YIELD_INTERVAL(PP_INPUT_PERIOD_US);
     }
     PT_END(pt);
@@ -198,7 +144,7 @@ static void tlm_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         rtt_hist[ms > 200 ? 200 : ms]++;
     }
     if (ev.active && t.ack_seq == ev.last_seq) {
-        if (t.result == RES_OK) ev.active = false;            // delivered
+        if (t.result == RES_OK) { ev.active = false; ack_buzz = true; }   // delivered
         else printf("%s rejected: %s\n", pp_cmd_name(ev.cmd), pp_result_name(t.result));
     }
 }
@@ -228,15 +174,20 @@ static PT_THREAD(thread_tx(struct pt *pt)) {
     PT_BEGIN(pt);
     PT_INTERVAL_INIT();
     while (1) {
-        if (btn_stop.pressed_evt)  { btn_stop.pressed_evt = false;  queue_event(CMD_STOP);  manual_active = false; }
-        if (flick_down_evt)        { flick_down_evt = false;        queue_event(CMD_STOP);  manual_active = false; }
-        if (flick_up_evt)          { flick_up_evt = false;          queue_event(CMD_AUTO); }
-        if (btn_stick.pressed_evt) { btn_stick.pressed_evt = false; queue_event(CMD_DANCE); }
+        uint32_t e = pressed_evt;
+        pressed_evt = 0;
+        if (e & GP_B)      { queue_event(CMD_STOP); manual_active = false; }   // STOP first: it wins
+        if (e & GP_Y)      queue_event(CMD_AUTO);
+        if (e & GP_A)      queue_event(CMD_DANCE);
+        if (e & GP_DLEFT)  queue_event(CMD_LEFT);
+        if (e & GP_DRIGHT) queue_event(CMD_RIGHT);
+        if ((e & GP_VIEW) && !bench_left) {
+            bench_left = 1000;
+            printf("View pressed: sending 1000 packets for the loss/latency test\n");
+        }
 
         if (wifi_up) {
-            // While the stick is being flicked vertically or clicked in, its small
-            // sideways wobble must not be sent as a turn.
-            float x = (vertical_busy || btn_stick.stable) ? 0.0f : ax_x.out;
+            float x = turn;
             if (bench_left) {
                 send_cmd(CMD_HEARTBEAT, 0);
                 if (--bench_left == 0) printf("bench test sent; results in the next stats line\n");
@@ -324,10 +275,20 @@ static PT_THREAD(thread_link(struct pt *pt)) {
         // Satellite reports a pat (Xinrong's touch sensor): blink green for ~0.6 s.
         bool patted = linked && (last_tlm.flags & PP_FLAG_PATTED);
         static bool was_patted;
-        if (patted && !was_patted) printf("[%llu ms] satellite was patted!\n", now / 1000);
+        if (patted && !was_patted) {
+            printf("[%llu ms] satellite was patted!\n", now / 1000);
+            gamepad_rumble(250, 60, 200);              // you feel the pat in your hands
+        } else if (ack_buzz) {
+            gamepad_rumble(40, 120, 0);                // tiny tick: command arrived
+        }
+        ack_buzz = false;
         was_patted = patted;
         gpio_put(PIN_LED_GREEN, linked && !(patted && (now / 100000) % 2));
-        gpio_put(PIN_LED_RED, !linked || stop_flash || last_tlm.result == RES_NOT_OWNER);
+        bool red;
+        if (!linked)            red = true;                          // no satellite
+        else if (!pad.connected) red = (now / 500000) % 2;           // waiting for controller
+        else                    red = stop_flash || last_tlm.result == RES_NOT_OWNER;
+        gpio_put(PIN_LED_RED, red);
         // The onboard LED is wired through the Wi-Fi chip: every write is a radio
         // command. Writing it 10x/s caused ioctl timeouts that stalled everything
         // and dropped ~40% of packets, so only write it when it changes.
@@ -351,12 +312,13 @@ static PT_THREAD(thread_stats(struct pt *pt)) {
             if (!p50 && cum * 2 >= stat_acked) p50 = i;
             if (!p95 && cum * 100 >= stat_acked * 95) { p95 = i; break; }
         }
-        printf("stats: sent=%lu acked=%lu loss=%.2f%% rtt mean=%.1fms p50<=%lums p95<=%lums max=%.1fms | sat mode=%s link=%d\n",
+        printf("stats: sent=%lu acked=%lu loss=%.2f%% rtt mean=%.1fms p50<=%lums p95<=%lums max=%.1fms | sat mode=%s link=%d | pad=%s\n",
                (unsigned long)stat_sent, (unsigned long)stat_acked,
                100.0 * (stat_sent - stat_acked) / stat_sent,
                stat_acked ? rtt_sum_us / 1000.0 / stat_acked : 0.0,
                (unsigned long)p50 + 1, (unsigned long)p95 + 1, rtt_max_us / 1000.0,
-               pp_mode_name(last_tlm.mode), link_ok(time_us_64()));
+               pp_mode_name(last_tlm.mode), link_ok(time_us_64()),
+               pad.connected ? gamepad_name() : "none");
     }
     PT_END(pt);
 }
@@ -365,32 +327,19 @@ static PT_THREAD(thread_stats(struct pt *pt)) {
 int main(void) {
     stdio_init_all();
     sleep_ms(1500);
-    printf("\n=== Pat Pat remote ===\n");
+    printf("\n=== Pat Pat remote (Bluetooth controller) ===\n");
 
-    adc_init();
-    adc_gpio_init(PIN_VRX);
-    adc_gpio_init(PIN_VRY);
-    button_init(&btn_stop);
-    button_init(&btn_stick);
-    sleep_ms(5);                               // let the pull-ups settle
     gpio_init(PIN_LED_GREEN); gpio_set_dir(PIN_LED_GREEN, GPIO_OUT);
     gpio_init(PIN_LED_RED);   gpio_set_dir(PIN_LED_RED, GPIO_OUT);
     gpio_put(PIN_LED_RED, 1);
 
-    axis_calibrate(&ax_x);                     // keep hands off the stick at power-up
-    axis_calibrate(&ax_y);
-    printf("joystick centre x=%u y=%u\n", ax_x.mid, ax_y.mid);
-    if (!gpio_get(PIN_STICK_SW)) {
-        bench_left = 1000;
-        btn_stick.stable = btn_stick.last_raw = true;   // this hold is not a DANCE press
-        printf("stick pressed at boot: will send 1000 packets for the loss/latency test\n");
-    }
-
+    // With pico_btstack_cyw43 linked, this also brings up Bluetooth on the same chip.
     if (cyw43_arch_init_with_country(CYW43_COUNTRY_USA)) {
         printf("cyw43 init failed\n");
         while (1) { gpio_put(PIN_LED_RED, 1); sleep_ms(200); gpio_put(PIN_LED_RED, 0); sleep_ms(200); }
     }
     cyw43_arch_enable_sta_mode();
+    gamepad_init();                            // Bluetooth scanning starts in the background
 
     do { session = get_rand_32(); } while (session == 0);
     printf("session %08lx, joining '%s'\n", (unsigned long)session, PP_WIFI_SSID);

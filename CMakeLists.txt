@@ -48,18 +48,24 @@ pico_enable_stdio_usb(patpat_satellite 1)
 pico_enable_stdio_uart(patpat_satellite 0)
 pico_add_extra_outputs(patpat_satellite)
 
-# ---------------- handheld remote (Wi-Fi station) ----------------
-add_executable(patpat_remote
-    remote/main.c
-    common/protocol.c
-)
-target_include_directories(patpat_remote PRIVATE ${COMMON})
-target_link_libraries(patpat_remote
-    pico_cyw43_arch_lwip_threadsafe_background
-    pico_stdlib pico_sync hardware_sync hardware_adc pico_rand)
-pico_enable_stdio_usb(patpat_remote 1)
-pico_enable_stdio_uart(patpat_remote 0)
-pico_add_extra_outputs(patpat_remote)
+# ---------------- remote: Bluetooth controller -> Wi-Fi bridge ----------------
+include(cmake/bluepad32.cmake)
+if (BLUEPAD32_FOUND)
+    add_executable(patpat_remote
+        remote/main.c
+        remote/gamepad.c
+        common/protocol.c
+    )
+    # remote/bt holds btstack_config.h + sdkconfig.h, needed by BTstack and Bluepad32
+    target_include_directories(patpat_remote PRIVATE ${COMMON} remote remote/bt)
+    target_link_libraries(patpat_remote
+        pico_cyw43_arch_lwip_threadsafe_background
+        pico_stdlib pico_sync hardware_sync pico_rand
+        bluepad32_pico)
+    pico_enable_stdio_usb(patpat_remote 1)
+    pico_enable_stdio_uart(patpat_remote 0)
+    pico_add_extra_outputs(patpat_remote)
+endif()
 
 # ---------------- Xinrong's original standalone face demo ----------------
 # emotion.c as she wrote it (no Wi-Fi). The satellite build above uses the
