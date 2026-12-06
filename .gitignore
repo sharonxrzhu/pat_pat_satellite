@@ -1,0 +1,6 @@
+# build output (regenerate with Compile / ninja -C build)
+build/
+# macOS / editor / Python junk
+.DS_Store
+__pycache__/
+*.pyc
