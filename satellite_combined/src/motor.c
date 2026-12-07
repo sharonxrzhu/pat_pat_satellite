@@ -221,7 +221,7 @@ static void speed_loop(void) {
     }
 
     // Running away the wrong way: turning against the target, fast, and not slowing down. A mis-aimed field does
-    // this, and on 2S the wheel tops out near 2000 rpm, under WHEEL_TRIP_RPM, so overspeed would never catch it.
+    // this, and on a low pack (or v1's 2S) the wheel tops out under WHEEL_TRIP_RPM, so overspeed might never catch it.
     // Braking from the other direction slows by far more than RUNAWAY_SLOWING in RUNAWAY_S, so it is not caught.
     if (m.speed * motor.target < 0.0f && fabsf(m.speed) > RUNAWAY_RAD_S) {
         if (m.wrong_time == 0.0f) m.wrong_from = fabsf(m.speed);

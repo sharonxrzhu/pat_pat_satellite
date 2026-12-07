@@ -95,15 +95,16 @@
 #define SENSOR_LATENCY_S 0.0003f  // ASSUMED: AS5600 filter plus the I2C read
 
 // --- Battery ---------------------------------------------------------------------------------------
-#define BATTERY_CELLS 2      // LiPo cells in series: 2 for the HRB 2S 2200 on the bench, 3 for a 3S pack
+#define BATTERY_CELLS 3      // LiPo cells in series. v2: Ovonic 3S 1300 (v1 bench pack was a 2S 2200)
 #define VBAT_NOMINAL (3.7f * BATTERY_CELLS)
-#define VBAT_DIVIDER (122.0f / 22.0f) // 100k over 22k
+#define VBAT_DIVIDER (122.0f / 22.0f) // 100k over 22k: a full 3S pack (12.6 V) reads 2.27 V on GP26
 #define VBAT_CUTOFF (3.3f * BATTERY_CELLS)
 #define VBAT_PRESENT 5.0f  // under this there is no battery, only USB
-// [combined] No 100k/22k divider fitted for now (GP26 left open). With 0 the
-// firmware does not read the battery: the motor runs without a battery reading, and
-// the tired face comes from use instead. Set to 1 when the divider goes back on.
-#define VBAT_SENSE 0
+// v2: the 100k/22k divider is back on GP26, so the battery is read: the motor needs a pack over VBAT_PRESENT, the
+// cutoff (VBAT_CUTOFF, 9.9 V on 3S) stops it, and the motor's current limit uses the measured volts.
+// 0: no divider (v1's final build). The motor then runs unread, assuming a full pack, and the tired face comes from
+// use (TIRED_* below). Both settings build.
+#define VBAT_SENSE 1
 // [combined] Tiredness while VBAT_SENSE is 0: 0 fresh .. 100 worn out
 #define TIRED_PER_PAT 5.0f    // each pat: tired after about 16 pats
 #define TIRED_PER_RUN_S 1.0f  // per second the wheel runs: tired after about 80 s of turning

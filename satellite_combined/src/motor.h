@@ -21,7 +21,7 @@ typedef enum {
     FAULT_OVERSPEED,    // wheel went past WHEEL_TRIP_RPM
     FAULT_STALL,        // full voltage, no movement
     FAULT_CORE0,        // the main loop stopped running
-    FAULT_RUNAWAY,      // wheel speeding up the wrong way (field mis-aimed): on 2S it can't reach WHEEL_TRIP_RPM
+    FAULT_RUNAWAY,      // wheel speeding up the wrong way (field mis-aimed), caught before WHEEL_TRIP_RPM
 } motor_fault_t;
 
 // Shared between the cores. Each field is written by one core only and is a single 32-bit word, so a

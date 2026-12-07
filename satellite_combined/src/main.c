@@ -391,6 +391,7 @@ static void read_serial(void) {
 
 // [combined] With no divider, tiredness stands in for the low battery: pats and the
 // wheel running make the satellite tired, and resting brings it back.
+#if !VBAT_SENSE
 static void tiredness_step(void) {
     static uint32_t last_pats, last_busy;
     uint32_t ms = to_ms_since_boot(get_absolute_time());
@@ -411,12 +412,13 @@ static void tiredness_step(void) {
     if (!tired && tiredness >= TIRED_ON) { tired = true; printf("tired (%.0f%%): needs a rest\n", tiredness); }
     if (tired && tiredness <= TIRED_OFF) { tired = false; printf("rested\n"); }
 }
+#endif
 
 static void check_battery(void) {
 #if !VBAT_SENSE
     tiredness_step(); // [combined]
     // [combined] Unread pack: assume it is full (4.2 V a cell). The motor turns volts into current through vbus, so
-    // assuming the nominal 7.4 V on a full 8.4 V pack would push about 13 % past MOTOR_MAX_AMPS
+    // assuming the nominal voltage on a full pack (11.1 V for 12.6 V on 3S) would push about 13 % past MOTOR_MAX_AMPS
     motor.vbus = 4.2f * BATTERY_CELLS;
     return;
 #endif

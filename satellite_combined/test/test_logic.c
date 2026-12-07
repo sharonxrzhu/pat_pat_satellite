@@ -272,9 +272,9 @@ static const scenario_t scenarios[] = {
     {"seals out, 60 deg", 60, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4},
     {"seals out, -90 deg", -90, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4},
     {"seals out, sun behind", 170, 60, 1, 0.2f, 5, 3000, 100, 0, 15, 4},
-    // On the 2S pack the motor runs out of voltage sooner, so sealed bearings take about 28 s for this turn (21 s on 3S).
-    // Pat Pat flies with the seals out; this case only has to show it still gets there.
-    {"sealed, sun behind", 170, 60, 1, 1, 5, 3000, 100, 0, 30, 4},
+    // Sealed bearings eat wheel speed the whole turn: the wheel reaches its unload limit 25 deg short and has to bleed
+    // down before finishing, about 21 s on the 3S pack. (On v1's 2S pack the motor ran out of voltage first: 28 s.)
+    {"sealed, sun behind", 170, 60, 1, 1, 5, 3000, 100, 0, 25, 4},
     {"seals out, sun moves 3 deg/s", 10, 60, 1, 0.2f, 5, 3000, 100, 0.05f, 8, 6},
     {"sealed, sun moves 0.5 deg/s", 10, 120, 1, 1, 5, 3000, 100, 0.0087f, 8, 6},
     {"body inertia +50 %", 60, 40, 1.5f, 1, 5, 3000, 100, 0, 10, 4},

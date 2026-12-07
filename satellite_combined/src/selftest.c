@@ -273,8 +273,8 @@ static void test_driver(const selftest_ctx_t *ctx) {
     bool nft = gpio_get(PIN_NFT);
     if (!VBAT_SENSE) { // the pack isn't measured, so "no battery" and "no fault" look the same: nFT idles high either way
         if (nft) result("driver", "PASS", "nFT high: no fault reported (also reads high with the pack unplugged: check the DROK display)");
-        else result("driver", "FAIL", "SimpleFOC pulls nFT low: a fault. Most likely on 2S: pack under the driver's "
-                    "~6.3 V lockout (check the DROK display); else over-current or heat");
+        else result("driver", "FAIL", "SimpleFOC pulls nFT low: a fault. Low pack (under the driver's "
+                    "~6.3 V lockout: check the DROK display), else over-current or heat");
     } else if (ctx->vbat < VBAT_PRESENT)
         result("driver", "WARN", "no battery, so the SimpleFOC is unpowered; nFT reads %s", nft ? "high" : "low");
     else if (nft) result("driver", "PASS", "SimpleFOC powered, nFT high: no fault");

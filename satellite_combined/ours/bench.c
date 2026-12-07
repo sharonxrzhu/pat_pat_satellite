@@ -26,7 +26,7 @@
 #include "servos.h"
 
 #define PWM_HZ     25000
-#define VBUS_GUESS 7.4f    // 2S pack, nominal (no battery reading on this test)
+#define VBUS_GUESS 12.6f   // full 3S pack (no battery reading on this test): the volts asked are never exceeded
 #define VOLT_MAX   4.0f    // gimbal motors are high resistance, a few volts is plenty
 
 static uint16_t top;
