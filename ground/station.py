@@ -48,7 +48,11 @@ BODY_CAL_FILE = HERE / "body_cal.txt"  # the bottom compass's last calibration, 
 
 TELE_COLUMNS = ["t", "mode", "point", "motor", "fault", "sun", "gyro", "wheel", "cmd", "volts", "lux_left",
                 "lux_right", "lux_rear", "wing_uw_r", "wing_uw_l", "wing_mv_r", "wing_mv_l", "wing_deg_r",
-                "wing_deg_l", "vbat", "body", "loop_us", "late", "mood", "body_cal", "body_g", "turn", "tired"]
+                "wing_deg_l", "vbat", "body", "loop_us", "late", "mood", "body_cal", "body_g", "turn", "tired",
+                # v2: lux_left/lux_right above are now each wing's two sensors averaged; the four on their own, each
+                # wing's tilt error, the sun estimate's view, the virtual battery and whether `cal` is still owed
+                "wlux_ru", "wlux_rl", "wlux_lu", "wlux_ll", "tilt_r", "tilt_l", "view", "vbatt", "vb_in_mw",
+                "vb_load_mw", "cal_needed"]
 
 
 def stamp():
@@ -363,7 +367,9 @@ class Link:
                    t.get("gyro"), t.get("wheel"), t.get("cmd"), t.get("volts"), *t.get("lux", [None] * 3),
                    *t.get("wing_uw", [None] * 2), *t.get("wing_mv", [None] * 2), *t.get("wing_deg", [None] * 2),
                    t.get("vbat"), t.get("body"), t.get("loop_us"), t.get("late"), t.get("mood"), t.get("body_cal"),
-                   t.get("body_g"), t.get("turn"), t.get("tired")]
+                   t.get("body_g"), t.get("turn"), t.get("tired"), *t.get("wlux", [None] * 4),
+                   *t.get("tilt", [None] * 2), t.get("view"), t.get("vbatt"), t.get("vb_in_mw"), t.get("vb_load_mw"),
+                   t.get("cal_needed")]
             self.csv.write(",".join("" if v is None else str(v) for v in row) + "\n")
             return
         self.log.write(f"{datetime.now().isoformat(timespec='seconds')} < {line}\n")
@@ -395,7 +401,8 @@ class Link:
             self.emit("test", r)
 
     def send_body_cal(self):
-        """The satellite forgets its compass calibration at power-off, so give it the last one each time we connect."""
+        """Give the satellite the last compass calibration each time we connect. v2 also keeps one in flash (`cal save`);
+        this one, if there is one, takes over until the next power-off."""
         try:
             line = BODY_CAL_FILE.read_text().strip()
         except OSError:

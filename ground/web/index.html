@@ -282,7 +282,15 @@
       <div class="card stat c3"><p class="label"><span>Turning</span></p><span class="num small" id="cGyro">–</span><span class="unit">°/s</span>
         <p class="caption">From the gyro</p></div>
       <div class="card stat c3"><p class="label"><span>Light</span></p><span class="num small" id="cLux">–</span><span class="unit">lux</span>
-        <p class="caption">Front left · front right · rear</p></div>
+        <p class="caption">Left wing · right wing · rear (each wing's two sensors averaged)</p></div>
+      <div class="card stat c3"><p class="label"><span>Wing light sensors</span></p><span class="num small" id="cWlux">–</span><span class="unit">lux</span>
+        <p class="caption" id="cWluxNote">Right upper/lower · left upper/lower</p></div>
+      <div class="card stat c3"><p class="label"><span>Wing tilt error</span></p><span class="num small" id="cTilt">–</span><span class="unit">°</span>
+        <p class="caption" id="cTiltNote">Right · left, + = the light is above the cells</p></div>
+      <div class="card stat c3"><p class="label"><span>Virtual battery</span></p><span class="num" id="cVbatt">–</span><span class="unit">%</span>
+        <p class="caption" id="cVbattNote">The wings charge it</p></div>
+      <div class="card stat c3"><p class="label"><span>Calibration</span></p><span class="num small" id="cCal">–</span>
+        <p class="caption" id="cCalNote">&nbsp;</p></div>
       <div class="card stat c3"><p class="label"><span>Wing power</span></p><span class="num small" id="cWing">–</span><span class="unit">µW</span>
         <p class="caption" id="cWingNote">Right · left</p></div>
       <div class="card stat c3"><p class="label"><span>Wing angles</span></p><span class="num small" id="cWdeg">–</span><span class="unit">°</span>
@@ -330,6 +338,10 @@
         <div class="row">
           <button class="btn" onclick="cmd('beep 200')">Beep</button>
           <button class="btn" onclick="cmd('calgyro')">Calibrate gyro</button>
+          <button class="btn" onclick="cmd('cal')" title="The wheel pulses and the body turns: battery on, body free on the stand. Saved in flash">Calibrate (cal)</button>
+          <button class="btn" onclick="cmd('cal still')" title="Gyro bias, compass and lights only: nothing moves, nothing saved">Check still</button>
+          <button class="btn" onclick="cmd('id inertia')" title="A wheel step: measures the body's inertia">Measure inertia</button>
+          <button class="btn" onclick="cmd('id drag')" title="A spin and coast-down: measures the stand's drag">Measure drag</button>
           <button class="btn compass-only" onclick="cmd('calbody')" title="Then turn the body by hand, one full turn and a bit, on the stand">Calibrate body angle</button>
           <button class="btn compass-only" onclick="cmd('calbody zero')" title="The body's angle here becomes 0">Body angle here = 0</button>
           <button class="btn" onclick="cmd('clear')">Clear fault</button>
@@ -480,7 +492,7 @@ const WINDOW = 60000;
 const charts = [
   {series: [['Sun error °', '--data-1', t => t.sun], ['Turning °/s', '--data-8', t => t.gyro * 57.2958]]},
   {series: [['Wheel rpm', '--data-4', t => t.wheel], ['Asked rpm', '--data-7', t => t.cmd]]},
-  {series: [['Front left lux', '--data-1', t => t.lux[0]], ['Front right lux', '--data-3', t => t.lux[1]], ['Rear lux', '--data-7', t => t.lux[2]]]},
+  {series: [['Left wing lux', '--data-1', t => t.lux[0]], ['Right wing lux', '--data-3', t => t.lux[1]], ['Rear lux', '--data-7', t => t.lux[2]]]},
   {series: [['Right wing µW', '--data-8', t => t.wing_uw[0]], ['Left wing µW', '--data-2', t => t.wing_uw[1]]]},
 ];
 const hist = [];
@@ -593,6 +605,19 @@ function tele(t) {
   $('cWing').textContent = t.solar === 0 ? 'off' : t.wing_uw.map(v => f(v)).join(' · ');
   $('cWdeg').textContent = t.wing_deg.map(v => f(v)).join(' · ');
   $('cWstate').textContent = 'Right ' + t.wing_state[0] + ' · left ' + t.wing_state[1];
+  if (t.wlux) {
+    $('cWlux').textContent = f(t.wlux[0]) + '/' + f(t.wlux[1]) + ' · ' + f(t.wlux[2]) + '/' + f(t.wlux[3]);
+    $('cWluxNote').textContent = 'Right upper/lower · left upper/lower' + (t.seen.left && t.seen.right ? '' : ' · a wing is NOT READING');
+    $('cTilt').textContent = t.tilt.map((v, i) => t.tilt_ok[i] ? f(v, 1) : '–').join(' · ');
+    $('cTiltNote').textContent = ['Too dark to see the light', 'The light is behind', 'Right · left, + = the light is above the cells'][t.view] || '';
+  }
+  if (t.vbatt !== undefined) {
+    $('cVbatt').textContent = f(t.vbatt);
+    $('cVbattNote').textContent = `Wings ${f(t.vb_in_mw, 2)} mW in, ${f(t.vb_load_mw, 1)} mW load` +
+      (t.vb_low ? ' · low: tired face' : t.vb_charging ? ' · charging' : '');
+    $('cCal').textContent = t.cal_needed ? 'Needed' : 'Done';
+    $('cCalNote').textContent = t.cal_needed ? 'Nothing saved: press Calibrate (cal)' : 'Saved in flash';
+  }
 
   if (t.mood) $('moodNow').textContent = 'Mood now: ' + t.mood;
   $('sMode').textContent = {idle: 'Resting', wheel: 'Spinning the wheel', point: 'Facing the light', turn: 'Turning on command'}[t.mode] || t.mode;
@@ -602,7 +627,7 @@ function tele(t) {
   else if (usb) badge($('sBatt'), 'On USB', 'warn');
   else badge($('sBatt'), f(t.vbat, 2) + ' V', t.low_battery ? 'crit' : 'ok');
 
-  const names = [['gyro', 'Gyro'], ['left', 'Front left light'], ['right', 'Front right light'],
+  const names = [['gyro', 'Gyro'], ['left', 'Left wing lights'], ['right', 'Right wing lights'],
                  ['rear', 'Rear light'], ['oled', 'Screen']];
   if (t.solar) names.push(['adc', 'Solar ADC']);
   if (t.compass) names.push(['body', 'Bottom compass']);
@@ -806,11 +831,11 @@ const MOTOR_FAULTS = {
   'no encoder': ['The wheel encoder stopped answering, so the motor was cut.', 'See the Wheel encoder part.'],
   'no magnet': ['The wheel encoder sees no magnet, so the motor was cut.', 'See the Wheel encoder part.'],
   'rotor did not move': ['Line-up pushed the rotor with ALIGN_VOLTS and the encoder saw no movement.',
-    'This build cannot see the battery: first check the pack is plugged in and charged (DROK display, at least 7 V). Then: a motor phase wire off the SimpleFOC (A/B/C), the magnet loose on the shaft, or the wheel rubbing. Clear fault to try again.'],
+    'First check the pack is plugged in and charged (the Battery part, at least 10.5 V on 3S). Then: a motor phase wire off the SimpleFOC (A/B/C), the magnet loose on the shaft, or the wheel rubbing. Clear fault to try again.'],
   'wrong pole pairs': ['Line-up measured a different number of pole pairs from POLE_PAIRS (7 for a 2204).',
     'Usually the magnet slipping on the shaft or a noisy encoder: check the magnet is glued and centred, then Clear fault.'],
   'driver': ['The SimpleFOC pulled nFT low: it shut its outputs off.',
-    'On 2S the usual cause is the pack sagging below the DRV8313\'s ~6.3 V lockout: check the DROK display under load. Else over-current (a shorted phase) or over-heating. Let it cool, then Clear fault.'],
+    'Over-current (a shorted phase), over-heating, or the pack sagging under the DRV8313\'s lockout (unlikely on 3S: check the Battery part). Let it cool, then Clear fault.'],
   'overspeed': ['The wheel went past 2600 rpm (WHEEL_TRIP_RPM).', 'The speed loop lost control: check the encoder magnet, then Clear fault.'],
   'stall': ['Full voltage for a while and the wheel did not turn.', 'Wheel blocked or rubbing, a phase wire off, or the pack flat. Spin it by hand: it should turn freely.'],
   'main loop stopped': ['The main loop (core 0) stopped updating the wheel, so the motor core cut it.', 'A hang in the firmware: note what you did, then restart.'],
@@ -848,11 +873,11 @@ function judgeAll() {
     r.rows.push(['Up for', up >= 3600 ? (up / 3600).toFixed(1) + ' h' : up >= 60 ? (up / 60).toFixed(0) + ' min' : up + ' s'],
                 ['Last restart', h.reset], ['Motor core', H.hist.length > 1 ? (ticks / 1000).toFixed(2) + ' kHz (5.00 wanted)' : '…'],
                 ['Worst motor tick', h.core1.worst + ' µs of 200'], ['Late ticks', h.core1.late]);
-    if (h.reset === 'brown-out') r.issues.push({lvl: 'warn', what: 'The last restart was a brown-out: its 3.3 V dipped.', fix: 'Usually servo stall current or the wheel spinning up on a weak supply. Power the servos from the 5 V converter with a big capacitor (470 µF), check the pack on the DROK display.'});
+    if (h.reset === 'brown-out') r.issues.push({lvl: 'warn', what: 'The last restart was a brown-out: its 3.3 V dipped.', fix: 'Usually servo stall current or the wheel spinning up on a weak supply. Power the servos from the 5 V converter with a big capacitor (470 µF), check the pack (Battery part).'});
     if (H.restartedAt && Date.now() - H.restartedAt < 120000) r.issues.push({lvl: 'warn', what: `It restarted ${((Date.now() - H.restartedAt) / 1000).toFixed(0)} s ago (last restart: ${h.reset}).`, fix: 'Watchdog = a Wi-Fi update or a hang; brown-out = supply dip; power-on = it lost power.'});
     if (H.hist.length > 2 && ticks < 100) r.issues.push({lvl: 'bad', what: 'The motor core has stopped: its tick count is not moving.', fix: 'The wheel is unsteered. Restart the satellite; the main loop drops the driver\'s EN when this happens.'});
     else if (H.hist.length > 2 && ticks < 4500) r.issues.push({lvl: 'warn', what: `The motor core runs at ${(ticks / 1000).toFixed(2)} kHz, not 5.`, fix: 'Something on I2C1 is timing out (1 ms each): see I2C1 bus and Wheel encoder.'});
-    if (late > 0.5) r.issues.push({lvl: 'warn', what: `${late.toFixed(1)} motor ticks a second run late (worst ${h.core1.worst} µs).`, fix: 'An I2C1 read is slow or timing out: check the encoder and front light wiring. Lower I2C1_HZ to 100000 only if errors persist.'});
+    if (late > 0.5) r.issues.push({lvl: 'warn', what: `${late.toFixed(1)} motor ticks a second run late (worst ${h.core1.worst} µs).`, fix: 'An I2C1 read is slow or timing out: check the encoder wiring. Lower I2C1_HZ to 100000 only if errors persist.'});
     else if (h.core1.worst > 200) r.issues.push({lvl: 'info', what: `Worst tick so far ${h.core1.worst} µs (over the 200 µs budget once).`, fix: 'Fine if Late ticks stays still: start-up and line-up are slower.'});
   });
 
@@ -869,10 +894,21 @@ function judgeAll() {
     r => { bus(0, 0, 1, [['Gyro', x => x.gyro.err], ['Rear light', x => x.rear.err]])(r); if (r.lvl === 'nodata') return;
       if (!t.seen.gyro && !t.seen.rear && !t.seen.oled) r.issues.push({lvl: 'bad', what: 'Nothing answers on I2C0.', fix: 'Check SDA GP0, SCL GP1, 3V3 and GND to the gyro, rear light and screen boards.'});
       else if (perSec(x => x.gyro.err) > 1 && perSec(x => x.rear.err) > 0.5) r.issues.push({lvl: 'warn', what: 'Both the gyro and the rear light fail reads.', fix: 'Shared wiring: loose SDA/SCL, missing pull-ups or long wires. Try I2C0_HZ 100000 to confirm.'}); });
-  part('i2c1', 'I2C1 bus', 'SDA GP10 · SCL GP11 · wheel encoder 0x36, front lights 0x23 / 0x5C', [],
-    ['Speed not 400 kHz', 'Bus held low at start-up', 'Encoder and both front lights failing at once'],
-    r => { bus(1, 10, 11, [['Encoder', x => x.enc.err], ['Front left', x => x.front_err[0]], ['Front right', x => x.front_err[1]]])(r); if (r.lvl === 'nodata') return;
-      if (!t.seen.left && !t.seen.right && (t.fault === 'no encoder' || perSec(x => x.enc.err) > 100)) r.issues.push({lvl: 'bad', what: 'Nothing answers on I2C1: encoder and both front lights are out.', fix: 'Check SDA GP10, SCL GP11, 3V3 and GND to the motor-side boards (J7/J16, J8, J15).'}); });
+  part('i2c1', 'I2C1 bus', 'SDA GP10 · SCL GP11 · wheel encoder 0x36 only (v2: the front lights are gone)', [],
+    ['Speed not 400 kHz', 'Bus held low at start-up', 'Encoder failing'],
+    r => { bus(1, 10, 11, [['Encoder', x => x.enc.err]])(r); });
+  // v2: each wing's two BH1750s on a software I2C bus of their own, 100 kHz, 4.7k pull-ups
+  const wingBus = (w, pins) => r => {
+    if (!need(r, true)) return;
+    const wl = h.wing_light; if (!wl) { r.lvl = 'nodata'; r.say = 'No wing sensor numbers (older build)'; return; }
+    r.rows.push(['Speed', '100 kHz (software)'], ['At start-up', wl.bus_clear[w] ? 'free (SDA and SCL high)' : 'held low, freed by clocking']);
+    if (!wl.bus_clear[w]) r.issues.push({lvl: 'warn', what: `At start-up SDA or SCL (${pins}) was held low.`, fix: 'A sensor wired wrong, or the 4.7k pull-ups missing. The firmware clocked it free.'});
+    if (!wl.ok[2 * w] && !wl.ok[2 * w + 1]) r.issues.push({lvl: 'bad', what: 'Neither sensor on this wing answers.', fix: `Check ${pins}, 3V3, GND and the two 4.7k pull-ups to 3V3 through the hinge.`});
+  };
+  part('wbus_r', 'Right wing bus (software I2C)', 'SDA GP18 · SCL GP19 · upper 0x23, lower 0x5C', [/^i2c\.wing_right$/],
+    ['Bus held low at start-up', 'Nothing answering (hinge wiring, pull-ups)'], wingBus(0, 'GP18/GP19'));
+  part('wbus_l', 'Left wing bus (software I2C)', 'SDA GP16 · SCL GP17 · upper 0x23, lower 0x5C', [/^i2c\.wing_left$/],
+    ['Bus held low at start-up', 'Nothing answering (hinge wiring, pull-ups)'], wingBus(1, 'GP16/GP17'));
 
   part('gyro', 'Gyro (MPU-6050)', 'I2C0 0x68 · Z axis · ±250 °/s, 131 counts per °/s · 44 Hz filter', [/^imu\./, /^i2c0\.68$/],
     ['Not answering at 0x68', 'Frozen: same reading 20+ times (asleep after a supply dip)', 'Saturated past 250 °/s', 'Bias over 5 °/s (spec ±20, usually 0.5–3)', 'Noisy or drifting when sitting still', 'Read errors', 'Clone chip (WHO_AM_I not 0x68)'], r => {
@@ -905,27 +941,48 @@ function judgeAll() {
     r.rows.push(['Light', f(lux) + ' lux']);
     if (!t.seen[key]) { r.issues.push({lvl: 'bad', what: `Not answering at ${addr} on I2C${busn}.`, fix: `Check ${jack}: 4 wires and 3V3.` + (addr === '0x5C' ? ' Its ADDR pin must go to 3V3 (low gives 0x23, clashing with the other one).' : ' Its ADDR pin must be low or unconnected-to-GND.')}); return; }
     if (hFresh) {
-      if (key === 'rear') r.rows.push(['Raw', h.rear.raw], ['Read errors', h.rear.err]);
-      else r.rows.push(['Read errors', h.front_err[key === 'left' ? 0 : 1]]);
-      const er = key === 'rear' ? perSec(x => x.rear.err) : perSec(x => x.front_err[key === 'left' ? 0 : 1]);
-      if (er > (key === 'rear' ? 1 : 5)) r.issues.push({lvl: 'warn', what: `${er.toFixed(1)} failed reads a second.`, fix: 'Loose wire, or a bad crimp on its plug.'});
+      r.rows.push(['Raw', h.rear.raw], ['Read errors', h.rear.err]);
+      const er = perSec(x => x.rear.err);
+      if (er > 1) r.issues.push({lvl: 'warn', what: `${er.toFixed(1)} failed reads a second.`, fix: 'Loose wire, or a bad crimp on its plug.'});
     }
-    if (lux >= 54600 || (key === 'rear' && hFresh && h.rear.raw >= 65535)) r.issues.push({lvl: 'warn', what: 'Saturated at 54 612 lux: it can\'t read higher.', fix: 'Direct sun or a lamp right on it. Pointing still works, but both front sensors maxed out look equal.'});
+    if (lux >= 54600 || (key === 'rear' && hFresh && h.rear.raw >= 65535)) r.issues.push({lvl: 'warn', what: 'Saturated at 54 612 lux: it can\'t read higher.', fix: 'Direct sun or a lamp right on it. Pointing still works, but sensors maxed out look equal.'});
     const win = recentTele(10000);
     if (win.length > 40) {
       const mine = win.map(x => x.lux[idx]), others = [0, 1, 2].filter(i => i !== idx);
       if (mine.every(v => v === 0) && others.some(i => mean(win.map(x => x.lux[i])) > 50)) r.issues.push({lvl: 'warn', what: 'Reads 0 lux while the others see light.', fix: 'Covered, facing a dark wall, or powered down after a supply dip (the firmware sets it up only at start).'});
       for (const i of others) if (win.slice(-20).every(x => x.lux[i] === x.lux[idx] && x.lux[idx] > 0))
-        r.issues.push({lvl: 'warn', what: `Gives exactly the same number as the ${['front left', 'front right', 'rear'][i]} sensor every time.`, fix: 'Two sensors facing different ways always differ a bit: one chip may be answering for both. Check the ADDR pins.'});
+        r.issues.push({lvl: 'warn', what: `Gives exactly the same number as the ${['left wing', 'right wing', 'rear'][i]} sensors every time.`, fix: 'Two sensors facing different ways always differ a bit: one chip may be answering for both. Check the ADDR pins.'});
       const spread = Math.max(...mine) - Math.min(...mine);
       if (spread === 0 && mine[0] > 0 && others.some(i => { const o = win.map(x => x.lux[i]); return Math.max(...o) - Math.min(...o) > 20; }))
         r.issues.push({lvl: 'warn', what: `Stuck at ${f(mine[0])} lux for 10 s while the others change.`, fix: 'Its reading stopped updating: reseat its plug, or restart.'});
     }
   };
-  part('left', 'Front left light (BH1750)', 'I2C1 0x5C · J15 · read every 20 ms', [/^light\.front_left$/],
-    ['Not answering (ADDR pin, wiring)', 'Saturated at 54 612 lux', 'Reads 0 while the others see light', 'Identical to another sensor (address clash)', 'Stuck value', 'Read errors'], light('left', 0, 'front left', '0x5C', 1, 'J15'));
-  part('right', 'Front right light (BH1750)', 'I2C1 0x23 · J8 · read every 20 ms', [/^light\.front_right$/],
-    ['Not answering (ADDR pin, wiring)', 'Saturated at 54 612 lux', 'Reads 0 while the others see light', 'Identical to another sensor (address clash)', 'Stuck value', 'Read errors'], light('right', 1, 'front right', '0x23', 1, 'J8'));
+  // v2: two BH1750s per wing, upper and lower, tilted 25 deg either way about the hinge and canted 20 deg outward
+  const wingLight = w => r => {
+    if (!need(r)) return;
+    const side = ['right', 'left'][w], key = side;
+    if (t.wlux) r.rows.push(['Upper / lower', f(t.wlux[2 * w]) + ' / ' + f(t.wlux[2 * w + 1]) + ' lux']);
+    if (t.tilt) r.rows.push(['Tilt error', t.tilt_ok[w] ? f(t.tilt[w], 1) + '° (+ = light above the cells)' : 'not seen (too dark)']);
+    if (!hFresh || !h.wing_light) { if (!t.seen[key]) r.issues.push({lvl: 'bad', what: 'This wing\'s sensors are not reading.', fix: 'See the wing bus above.'}); return; }
+    const wl = h.wing_light;
+    for (const k of [0, 1]) {
+      const i = 2 * w + k, which = ['Upper (0x23)', 'Lower (0x5C)'][k];
+      r.rows.push([which, (wl.ok[i] ? 'reading' : 'NOT reading') + ` · raw ${wl.raw[i]} · ${wl.err[i]} errors · woken ${wl.reinit[i]}×`]);
+      if (!wl.ok[i]) r.issues.push({lvl: 'bad', what: `${which} is not answering.`, fix: k ? 'Its ADDR pin must go to 3V3 (0x5C).' : 'Its ADDR pin must go to GND (0x23).'});
+      else if (wl.raw[i] >= 65535) r.issues.push({lvl: 'warn', what: `${which} is saturated (65535 counts).`, fix: 'Too bright: lower WING_BH_MTREG in config.h.'});
+      const er = perSec(x => x.wing_light.err[i]);
+      if (er > 2) r.issues.push({lvl: 'warn', what: `${which}: ${er.toFixed(1)} failed reads a second.`, fix: 'Loose hinge wire, or the bus is too long for 100 kHz: try a lower WING_I2C_HZ.'});
+    }
+    if (wl.ok[2 * w] && wl.ok[2 * w + 1] && t.wlux) {
+      const win = recentTele(10000).filter(x => x.wlux);
+      if (win.length > 40 && win.slice(-20).every(x => x.wlux[2 * w] === x.wlux[2 * w + 1] && x.wlux[2 * w] > 0))
+        r.issues.push({lvl: 'warn', what: 'Upper and lower give exactly the same number every time.', fix: 'One chip may be answering for both: check the ADDR pins (upper GND, lower 3V3).'});
+    }
+  };
+  part('right', 'Right wing light sensors (BH1750 ×2)', 'Software I2C GP18/GP19 · 0x23 upper, 0x5C lower · each read at 25 Hz', [/^light\.right_/],
+    ['Not answering (ADDR pin, wiring)', 'Saturated (lower WING_BH_MTREG)', 'Upper and lower identical (address clash)', 'Read errors'], wingLight(0));
+  part('left', 'Left wing light sensors (BH1750 ×2)', 'Software I2C GP16/GP17 · 0x23 upper, 0x5C lower · each read at 25 Hz', [/^light\.left_/],
+    ['Not answering (ADDR pin, wiring)', 'Saturated (lower WING_BH_MTREG)', 'Upper and lower identical (address clash)', 'Read errors'], wingLight(1));
   part('rear', 'Rear light (BH1750)', 'I2C0 0x23 · J6', [/^light\.rear$/, /^i2c0\.23$/],
     ['Not answering', 'Saturated at 54 612 lux (raw 65535)', 'Reads 0 while the others see light', 'Stuck value', 'Read errors'], light('rear', 2, 'rear', '0x23', 0, 'J6'));
 
@@ -957,7 +1014,7 @@ function judgeAll() {
     if (e.pp && e.pp !== e.pp_want) r.issues.push({lvl: 'bad', what: `Line-up measured ${e.pp} pole pairs, not ${e.pp_want}.`, fix: 'The magnet slips on the shaft or the angle is noisy: glue it, then Clear fault.'});
   });
 
-  part('driver', 'Motor driver (SimpleFOC Mini)', 'IN1-3 GP2-4 · EN GP5 · nFT GP6 · from the 2S pack', [/^driver$/],
+  part('driver', 'Motor driver (SimpleFOC Mini)', 'IN1-3 GP2-4 · EN GP5 · nFT GP6 · from the 3S pack', [/^driver$/, /^phases/],
     ['nFT low: fault latched (under-voltage ~6.3 V lockout, over-current, over-heat)', 'EN left on with the motor off', 'Can\'t see the pack (no divider): nFT also idles high with it unplugged'], r => {
     if (!need(r)) return;
     if (hFresh) r.rows.push(['nFT', h.drv.nft ? 'high (no fault)' : 'LOW (fault)'], ['EN', h.drv.en ? 'on' : 'off']);
@@ -975,23 +1032,23 @@ function judgeAll() {
     if (t.fault && t.fault !== 'none') { const [what, fix] = MOTOR_FAULTS[t.fault] || [`Fault: ${t.fault}.`, 'Clear fault, then check each part.']; r.issues.push({lvl: 'bad', what, fix}); }
     const win = recentTele(5000).filter(x => x.motor === 'running');
     if (win.length > 40 && win.every(x => Math.abs(x.wheel - x.cmd) > Math.max(150, Math.abs(x.cmd) * 0.3)))
-      r.issues.push({lvl: 'warn', what: 'For 5 s the wheel has not reached the speed asked.', fix: 'Friction or rubbing, the pack sagging (check the DROK display), or a rough encoder (see its jitter).'});
+      r.issues.push({lvl: 'warn', what: 'For 5 s the wheel has not reached the speed asked.', fix: 'Friction or rubbing, the pack sagging (see the Battery part), or a rough encoder (see its jitter).'});
     if (Math.abs(t.wheel) > 1900) r.issues.push({lvl: 'warn', what: `Wheel at ${f(t.wheel)} rpm: at its limit, it can't store more turn.`, fix: 'Stop and let it unload, or the body will stop following.'});
   });
 
-  part('battery', 'Battery (2S LiPo)', 'Not measured: no divider fitted (VBAT_SENSE 0) · DROK display on the pack', [/^adc\.battery$/],
+  part('battery', 'Battery (3S LiPo)', 'GP26 through the 100k/22k divider (VBAT_SENSE 1) · 12.6 V full, 9.9 V cutoff', [/^adc\.battery$/],
     ['Not measured in this build: the page infers trouble from other parts', 'Driver under-voltage lockout (nFT low) hints a low pack', 'Brown-out restart hints a sagging supply', 'Rotor did not move hints the pack is off'], r => {
     if (!need(r)) return;
     if (t.vbat_sense) {
-      r.rows.push(['Voltage', f(t.vbat, 2) + ' V']);
+      r.rows.push(['Voltage', f(t.vbat, 2) + ' V'], ['Per cell', f(t.vbat / 3, 2) + ' V']);
       if (t.vbat < 5) r.issues.push({lvl: 'warn', what: 'No battery: running on USB.', fix: 'The wheel and servos need the pack.'});
       else if (t.low_battery) r.issues.push({lvl: 'bad', what: 'Below the cutoff.', fix: 'Charge it.'});
       return;
     }
     r.lvl = 'off'; r.say = 'Not measured';
     r.rows.push(['Voltage', 'not read (no divider)'], ['Tiredness', f(t.tired) + ' %' + (t.is_tired ? ' (tired)' : '')]);
-    r.issues.push({lvl: 'info', what: 'Read it on the DROK display: 8.4 V full, 7.4 V nominal, stop by 6.6 V (3.3 V a cell).', fix: 'Below about 7 V under load the driver can trip its lockout. Never store it flat or puffy.'});
-    if ((hFresh && !h.drv.nft) || t.fault === 'driver') r.issues.push({lvl: 'warn', what: 'The driver reports a fault: on 2S that is most often the pack below its ~6.3 V lockout.', fix: 'Check the DROK display, charge if under 7 V.'});
+    r.issues.push({lvl: 'info', what: 'Read it on the DROK display: 12.6 V full, 11.1 V nominal, stop by 9.9 V (3.3 V a cell).', fix: 'Never store it flat or puffy.'});
+    if ((hFresh && !h.drv.nft) || t.fault === 'driver') r.issues.push({lvl: 'warn', what: 'The driver reports a fault: a low pack is one cause.', fix: 'Check the DROK display, charge if under 10.5 V.'});
     if (hFresh && h.reset === 'brown-out') r.issues.push({lvl: 'warn', what: 'The last restart was a brown-out.', fix: 'A sagging pack can cause it: check the DROK display under load.'});
     if (t.fault === 'rotor did not move') r.issues.push({lvl: 'warn', what: 'Line-up could not move the rotor: is the pack plugged in?', fix: 'This build can\'t tell a missing pack from a broken motor.'});
   });
@@ -1039,11 +1096,42 @@ function judgeAll() {
     if (on.length >= 12 && on.every(x => x.h.touch)) r.issues.push({lvl: 'warn', what: 'Touched for over 10 s without a break.', fix: 'It calibrates at power-on: if a hand or the case was on it then, it reads touched for ever. Power-cycle with hands off; check the A/B jumpers are open (momentary, active high).'});
   });
 
-  part('compass', 'Bottom compass (GY-271)', 'I2C0 · J18/J19 · switched off in this build', [/^enc\.body$/, /^i2c0\.compass$/], ['Switched off (BODY_COMPASS 0)'], r => {
+  part('compass', 'Bottom compass (GY-271)', 'I2C0 · J18/J19 · 0x0D, 0x1E or 0x2C · magnet on the stand below', [/^enc\.body$/, /^i2c0\.compass$/, /^cal\.compass$/],
+    ['Switched off (BODY_COMPASS 0)', 'Not answering', 'Not calibrated (calbody)', 'Maxed out (magnet too close)', 'Only Earth\'s field (stand magnet missing)'], r => {
     if (!need(r)) return;
     if (!t.compass) { r.lvl = 'off'; r.say = 'Switched off (BODY_COMPASS 0)'; return; }
+    const c = hFresh && h.compass;
     r.rows.push(['Body', f(t.body, 1) + '°'], ['Field', f(t.body_g, 2) + ' gauss']);
-    if (!t.seen.body) r.issues.push({lvl: 'bad', what: 'Not answering.', fix: 'Check J18/J19.'});
+    if (c) r.rows.push(['Chip', c.chip], ['Calibrated', c.cal ? 'yes' : 'no']);
+    if (!t.seen.body) { r.issues.push({lvl: 'bad', what: 'Not answering.', fix: 'Check J18/J19: 4 wires and 3V3.'}); return; }
+    if (t.body_sat) r.issues.push({lvl: 'warn', what: 'Maxed out (over 8 gauss).', fix: 'The stand\'s magnet is too close: lower it or add a spacer.'});
+    else if (t.body_g < 0.8) r.issues.push({lvl: 'warn', what: `Only ${f(t.body_g, 2)} gauss: about Earth's field.`, fix: 'Is the stand\'s magnet there? The body angle needs it.'});
+    if (!t.body_cal) { r.issues.push({lvl: 'warn', what: 'Not calibrated.', fix: 'Press Calibrate body angle and turn the body by hand one full turn and a bit.'}); r.action = ['Calibrate', 'calbody']; }
+  });
+
+  part('cal', 'Calibration and system ID', 'Saved in flash at 0x3FC000 · `cal`, `cal still`, `id inertia`, `id drag`', [/^cal(\.|$)/, /^id\./],
+    ['Nothing saved in flash (CAL NEEDED on the screen)', 'Gyro sign, scale or wheel sign changed from config.h', 'Last cal or id run failed or wants a look'], r => {
+    if (!need(r, true)) return;
+    const c = h.cal; if (!c) { r.lvl = 'nodata'; r.say = 'No calibration numbers (older build)'; return; }
+    r.rows.push(['In flash', c.saved ? 'yes' : 'nothing saved'], ['Last run', c.last],
+                ['GYRO_SIGN', f(c.gyro_sign) + (c.gyro_sign !== c.defaults[0] ? ` (config.h ${f(c.defaults[0])})` : '')],
+                ['GYRO_SCALE', f(c.gyro_scale, 4) + (Math.abs(c.gyro_scale - c.defaults[1]) > 1e-4 ? ` (config.h ${f(c.defaults[1], 4)})` : '')],
+                ['WHEEL_SIGN', f(c.wheel_sign) + (c.wheel_sign !== c.defaults[2] ? ` (config.h ${f(c.defaults[2])})` : '')]);
+    if (c.j_body > 0) r.rows.push(['Body inertia (id)', c.j_body.toExponential(2) + ' kg m²']);
+    if (c.drag_mnm > 0) r.rows.push(['Stand drag (id)', f(c.drag_mnm, 2) + ' mN m']);
+    r.action = ['Calibrate', 'cal'];
+    if (c.needed) r.issues.push({lvl: 'warn', what: 'Nothing saved in flash: running on config.h\'s signs and scale.', fix: 'Battery on, body free on the stand, then Calibrate (cal). It pulses the wheel and saves.'});
+    if (c.gyro_sign !== c.defaults[0] || c.wheel_sign !== c.defaults[2]) r.issues.push({lvl: 'info', what: 'cal found a sign different from config.h.', fix: 'The saved value is used. Put it in config.h too, so a fresh flash starts right.'});
+  });
+
+  part('vbatt', 'Virtual battery', 'Charged by the wings\' power (solar reading), drained by a fixed load', [],
+    ['Empty: the face goes tired under 10 %, rests until 25 %', 'Not charging in bright light'], r => {
+    if (!need(r)) return;
+    if (t.vbatt === undefined) { r.lvl = 'nodata'; r.say = 'Not in this build'; return; }
+    r.rows.push(['Charge', f(t.vbatt) + ' %'], ['In', f(t.vb_in_mw, 2) + ' mW'], ['Load', f(t.vb_load_mw, 1) + ' mW']);
+    r.action = ['Fill it', 'vbatt 100'];
+    if (t.vb_low) r.issues.push({lvl: 'warn', what: 'Empty: the face is tired.', fix: 'Turn the wings to the light, or `vbatt 100` to fill it.'});
+    if (!t.solar) r.issues.push({lvl: 'info', what: 'The solar reading is off, so nothing charges it.', fix: 'solar on.'});
   });
 
   part('ledbuzz', 'LED and buzzer', 'LED GP8 (D2) · buzzer GP14', [/^led$/, /^buzzer$/], ['Can only be checked by eye and ear'], r => {
