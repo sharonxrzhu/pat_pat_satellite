@@ -183,7 +183,7 @@ void sensors_read_gyro(void) {
     }
     sensors.gyro_ok = read_raw_gyro(&dps);
     bad_reads = sensors.gyro_ok ? 0 : bad_reads + 1;
-    if (sensors.gyro_ok) sensors.gyro = dps * DEG_TO_RAD - sensors.gyro_bias;
+    if (sensors.gyro_ok) sensors.gyro = (dps * DEG_TO_RAD - sensors.gyro_bias) * GYRO_SCALE; // bias is raw, so scale after
 }
 
 void sensors_read_rear(void) {
