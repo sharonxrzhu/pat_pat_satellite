@@ -10,6 +10,7 @@
 #include "../src/config.h"
 #include "../src/foc_math.h"
 #include "../src/pointing.h"
+#include "../src/vbatt.h"
 #include "../src/wings.h"
 
 #define RPM_TO_RAD (TWO_PI_F / 60.0f)
@@ -571,6 +572,34 @@ static void test_wing_aim(void) {
     }
 }
 
+static void test_vbatt(void) {
+    printf("virtual battery\n");
+    vbatt_t b;
+    vbatt_init(&b, VBATT_CAPACITY_J, VBATT_LOAD_W, 0.0f);
+    CHECK(vbatt_pct(&b) == 0.0f, "starts empty");
+    // 1 V on each wing across 47 ohm: 42.6 mW in, less the load, for 60 s
+    for (int i = 0; i < 6000; i++) vbatt_step(&b, 1.0f, 1.0f, WING_LOAD_OHMS, 0.01f);
+    float want = (2.0f / WING_LOAD_OHMS - VBATT_LOAD_W) * 60.0f;
+    CHECK(fabsf(b.energy_j - want) < 0.01f, "60 s at 1 V: %.3f J, want %.3f", b.energy_j, want);
+    CHECK(fabsf(b.in_w - 2.0f / WING_LOAD_OHMS) < 1e-5f && vbatt_charging(&b), "power in %.4f W", b.in_w);
+    // Long enough to fill: clamps at 100 %, and no longer counts as charging
+    for (int i = 0; i < 60000; i++) vbatt_step(&b, 1.0f, 1.0f, WING_LOAD_OHMS, 0.01f);
+    CHECK(vbatt_pct(&b) == 100.0f && !vbatt_charging(&b), "full: %.1f %%", vbatt_pct(&b));
+    // How long the default fills from empty at 30 mW, which is about what a halogen bulb gives (README)
+    vbatt_init(&b, VBATT_CAPACITY_J, VBATT_LOAD_W, 0.0f);
+    float v30 = sqrtf(0.015f * WING_LOAD_OHMS), t = 0.0f;
+    while (vbatt_pct(&b) < 100.0f && t < 3600.0f) vbatt_step(&b, v30, v30, WING_LOAD_OHMS, 0.1f), t += 0.1f;
+    printf("  empty to full at 30 mW: %.0f s; full to empty in the dark: %.0f s\n", t, VBATT_CAPACITY_J / VBATT_LOAD_W);
+    CHECK(t > 60.0f && t < 600.0f, "fills in %.0f s at 30 mW: should be minutes", t);
+    // In the dark the load drains it, down to 0 and no further
+    for (int i = 0; i < 100000; i++) vbatt_step(&b, 0.0f, 0.0f, WING_LOAD_OHMS, 0.1f);
+    CHECK(vbatt_pct(&b) == 0.0f && b.net_w < 0.0f, "dark: %.1f %%", vbatt_pct(&b));
+    vbatt_set_pct(&b, 150.0f);
+    CHECK(vbatt_pct(&b) == 100.0f, "set past full clamps");
+    vbatt_set_pct(&b, 40.0f);
+    CHECK(fabsf(vbatt_pct(&b) - 40.0f) < 1e-3f, "set 40 %%");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) { // test_logic <scenario number> prints one run in detail
         const scenario_t *c = &scenarios[atoi(argv[1])];
@@ -588,6 +617,7 @@ int main(int argc, char **argv) {
     test_closed_loop();
     test_wings();
     test_wing_aim();
+    test_vbatt();
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

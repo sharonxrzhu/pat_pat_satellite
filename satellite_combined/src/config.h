@@ -171,6 +171,18 @@
 #define STARTLED_RPM 1500.0f   // wheel faster than this: big round eyes
 #define WORRIED_AFTER_MS 10000 // searching this long with no light found: worried eyes
 
+// --- Virtual battery (vbatt.c): the wings' power charges a pretend battery, shown top right on the OLED ---------------
+// ASSUMED, to be tuned under the bulb. The brief suggested 0.1 Wh, but two wings under a halogen bulb make tens of mW
+// at most (2 V across 47 ohm is 85 mW in full sun), so 0.1 Wh would take hours to fill. 2 mWh (7.2 J) fills in about
+// 4 minutes at 30 mW and drains from full in an hour with the bulb off. `set vbatt_cap_j` and `set vbatt_load_w` change
+// them live; `vbatt <pct>` sets the charge.
+#define VBATT_CAPACITY_J 7.2f
+#define VBATT_LOAD_W 0.002f      // modelled constant bus load
+#define VBATT_START_PCT 50.0f    // at power-on
+#define VBATT_TIRED_PCT 10.0f    // tired face under this...
+#define VBATT_RESTED_PCT 25.0f   // ...until charged back to this
+#define VBATT_ON_SCREEN 1        // draw the gauge over the face (`hud on|off`)
+
 // --- Solar wings ------------------------------------------------------------------------------------
 // Each wing's two cells are in series (inner + to outer -) across a 47 ohm load, so the dimmer cell sets the current
 // (about 2 V at most in full sun, under the Pico ADC's 3.3 V full scale). The Pico reads the load's voltage through a 10k guard:

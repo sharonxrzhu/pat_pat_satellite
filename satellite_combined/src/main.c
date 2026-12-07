@@ -22,6 +22,8 @@
 #include "selftest.h"
 #include "sensors.h"
 #include "servos.h"
+#include "hud.h"
+#include "vbatt.h"
 #include "winglight.h"
 #include "wings.h"
 // [combined] Ashee's remote receiver and Xinrong's face (satellite_combined/ours/)
@@ -57,6 +59,9 @@ static bool low_battery = false;
 static float tiredness = 0.0f; // [combined] 0..100, from pats and wheel running (VBAT_SENSE 0)
 static bool tired = false;     // [combined] showing the tired face
 static int beep_ticks = 0; // buzzer stays on while this counts down, one per control tick
+static vbatt_t vbatt;          // the virtual battery the wings charge
+static bool vbatt_low = false; // under VBATT_TIRED_PCT, until charged back to VBATT_RESTED_PCT: tired face
+static bool hud_on = VBATT_ON_SCREEN;
 // [combined]
 static drive_t drive;            // stick -> wheel speed (Nina's rate loop, ours/drive.c)
 static float remote_rate = 0.0f; // rad/s anticlockwise: the body rate asked for (Controller page or X15 stick)
@@ -209,6 +214,9 @@ static void print_status(void) {
     printf("wing left  %.2f mV (%.0f uW) at %.0f deg, %s, range %.3f V%s\n", sensors.wing_left_mv,
            sensors.wing_left_uw, wing_left.angle_deg, servos_live[1] ? wing_names[wing_left.state] : "limp",
            sensors.wing_left_range, sensors.wing_left_clipped ? ", CLIPPED" : "");
+    printf("virtual battery %.0f%% (%.2f of %.2f J), wings %.1f mW in, %.1f mW load%s%s\n", vbatt_pct(&vbatt),
+           vbatt.energy_j, vbatt.capacity_j, vbatt.in_w * 1e3f, vbatt.load_w * 1e3f,
+           vbatt_charging(&vbatt) ? ", charging" : "", vbatt_low ? ", low: tired face" : "");
     printf("alignment: %d pole pairs, direction %d\n", motor.pole_pairs_seen, motor.direction);
     printf("encoder: magnet %s%s%s, agc %u of 128 (best near 64), magnitude %u\n", (motor.enc_status & 0x20) ? "found" : "not found",
            (motor.enc_status & 0x10) ? ", too weak (move closer)" : "", (motor.enc_status & 0x08) ? ", too strong (move away)" : "",
@@ -237,7 +245,7 @@ static struct {
     {"wing_sensor_dark", &sun_geom.wing_dark_lux}, {"wing_aim_gain", &wing_right.cfg.aim_gain},
     {"wing_aim_deadband", &wing_right.cfg.aim_deadband_deg},
     {"wing_noise", &wing_right.cfg.noise}, {"wing_period", &wing_right.cfg.period_s},
-    {"wing_settle", &wing_right.cfg.settle_s},
+    {"wing_settle", &wing_right.cfg.settle_s}, {"vbatt_cap_j", &vbatt.capacity_j}, {"vbatt_load_w", &vbatt.load_w},
 };
 
 static void set_value(const char *name, const char *text) {
@@ -401,6 +409,16 @@ static void run_command(char *line) {
         ota_print_status();
     } else if (!strcmp(word, "turn")) { // [combined] turn <deg/s> | turn off: the Controller page
         turn_command(arg);
+    } else if (!strcmp(word, "vbatt")) { // vbatt [pct]: the virtual battery, or set its charge
+        if (arg) {
+            float pct = strtof(arg, NULL);
+            if (isfinite(pct)) vbatt_set_pct(&vbatt, pct);
+        }
+        printf("virtual battery %.0f%%, wings %.1f mW in, %.1f mW load\n", vbatt_pct(&vbatt), vbatt.in_w * 1e3f,
+               vbatt.load_w * 1e3f);
+    } else if (!strcmp(word, "hud")) {
+        hud_on = !(arg && !strcmp(arg, "off"));
+        printf("battery gauge on the screen %s\n", hud_on ? "on" : "off");
     } else if (!strcmp(word, "face")) { // [combined] face xinrong | face nina
         nina_eyes = arg && !strcmp(arg, "nina");
         printf("face: %s\n", nina_eyes ? "Nina's eyes" : "Xinrong's face");
@@ -413,7 +431,8 @@ static void run_command(char *line) {
     } else {
         printf("commands: status, point, wheel <rpm>, stop, wings on|off, solar on|off, wing r|l <deg>, clear, log on|off, "
                "calgyro, calbody [zero|done|stop], bodycal [numbers], beep [ms], set <name> <value>, test [name], tele on [hz]|off, wifi, ota, ping, "
-               "mood <idle|search|turn|happy|worried|startled|tired|fault|auto>, screen on [hz]|off, face xinrong|nina, turn <deg/s>|off\n");
+               "mood <idle|search|turn|happy|worried|startled|tired|fault|auto>, screen on [hz]|off, face xinrong|nina, turn <deg/s>|off, "
+               "vbatt [pct], hud on|off\n");
     }
 }
 
@@ -456,6 +475,18 @@ static void tiredness_step(void) {
     if (tired && tiredness <= TIRED_OFF) { tired = false; printf("rested\n"); }
 }
 #endif
+
+static void vbatt_tick(void) {
+    vbatt_step(&vbatt, sensors.wing_right_mv * 1e-3f, sensors.wing_left_mv * 1e-3f, WING_LOAD_OHMS, 1.0f / POINT_HZ);
+    float pct = vbatt_pct(&vbatt);
+    if (!vbatt_low && pct < VBATT_TIRED_PCT) {
+        vbatt_low = true;
+        printf("virtual battery low (%.0f%%): needs light\n", pct);
+    } else if (vbatt_low && pct >= VBATT_RESTED_PCT) {
+        vbatt_low = false;
+        printf("virtual battery charged back to %.0f%%\n", pct);
+    }
+}
 
 static void check_battery(void) {
 #if !VBAT_SENSE
@@ -615,8 +646,9 @@ static void remote_step(uint32_t ms) {
         .sun_err_pct = (int8_t)clampf(err, -100.0f, 100.0f),
         .light_pct = (uint8_t)clampf(log10f(1.0f + lux) * 100.0f / 4.7f, 0.0f, 100.0f),
         // [combined] no divider: energy is the tiredness, so the face's tired eyes (energy < 20) follow it
-        .energy = !VBAT_SENSE ? (tired ? 0 : (uint8_t)clampf(100.0f - tiredness, 20.0f, 100.0f)) :
-                  v < VBAT_PRESENT ? 100 : (uint8_t)clampf((v - VBAT_CUTOFF) / (VBAT_NOMINAL + 0.5f * BATTERY_CELLS - VBAT_CUTOFF) * 100.0f, 0.0f, 100.0f),
+        // v2: and the virtual battery, so the face's tired eyes (energy < 20) show when the wings have not charged it
+        .energy = (uint8_t)fminf(vbatt_low ? 0.0f : vbatt_pct(&vbatt), !VBAT_SENSE ? (tired ? 0 : (uint8_t)clampf(100.0f - tiredness, 20.0f, 100.0f)) :
+                  v < VBAT_PRESENT ? 100 : (uint8_t)clampf((v - VBAT_CUTOFF) / (VBAT_NOMINAL + 0.5f * BATTERY_CELLS - VBAT_CUTOFF) * 100.0f, 0.0f, 100.0f)),
         .measured_rate_cdps = (int16_t)clampf(-sensors.gyro * GYRO_SIGN * RAD_TO_DEG * 100.0f, -32000.0f, 32000.0f),
         // remote off: the face follows Nina's mode, and is awake while a ground station is connected
         .face_mode = face_mode(),
@@ -707,7 +739,8 @@ static mood_t choose_mood(uint32_t ms) {
 
     if (mood_override >= 0) return (mood_t)mood_override;
     if (motor.state == MOTOR_FAULT) return MOOD_FAULT;
-    if (low_battery || tired) return MOOD_TIRED; // [combined] tired from use when there is no divider
+    if (low_battery || tired || vbatt_low) return MOOD_TIRED; // [combined] tired from use when there is no divider; v2: or
+                                                              // the virtual battery ran down
     if (fabsf(motor.speed) * RAD_TO_RPM > STARTLED_RPM) return MOOD_STARTLED;
     if (mode == MODE_IDLE) return MOOD_IDLE;
     if (mode == MODE_WHEEL || mode == MODE_TURN) return MOOD_TURN;
@@ -755,7 +788,8 @@ static void tele_line(uint32_t ms) {
            "\"seen\":{\"gyro\":%d,\"rear\":%d,\"left\":%d,\"right\":%d,\"adc\":%d,\"oled\":%d,\"body\":%d},"
            "\"loop_us\":%lu,\"late\":%lu,\"mood\":\"%s\","
            "\"turn\":%.1f,\"solar\":%d,\"compass\":%d,\"vbat_sense\":%d,\"tired\":%.0f,\"is_tired\":%d,"
-           "\"remote\":%d,\"face\":\"%s\"}\n",
+           "\"remote\":%d,\"face\":\"%s\",\"vbatt\":%.1f,\"vb_in_mw\":%.2f,\"vb_load_mw\":%.2f,\"vb_charging\":%d,"
+           "\"vb_low\":%d}\n",
            (unsigned long)ms, mode_names[mode], point_names[point.state], state_names[motor.state],
            motor_fault_name(motor.fault), point.sun.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN,
            motor.speed * WHEEL_SIGN * RAD_TO_RPM, motor.target * WHEEL_SIGN * RAD_TO_RPM, motor.volts,
@@ -767,7 +801,8 @@ static void tele_line(uint32_t ms) {
            sensors.body_cal, sensors.body_gauss, sensors.body_saturated, sensors_body_cal_running(), low_battery, sensors.gyro_ok, sensors.rear_ok, winglight_wing_ok(WL_LEFT), winglight_wing_ok(WL_RIGHT), sensors.adc_ok,
            sensors.oled_ok, sensors.body_ok, (unsigned long)motor.worst_tick_us, (unsigned long)motor.overruns,
            eyes_mood_names[current_mood], remote_rate * RAD_TO_DEG, sensors.solar_on, BODY_COMPASS, VBAT_SENSE,
-           tiredness, tired, REMOTE_ENABLE, nina_eyes ? "nina" : "xinrong");
+           tiredness, tired, REMOTE_ENABLE, nina_eyes ? "nina" : "xinrong", vbatt_pct(&vbatt), vbatt.in_w * 1e3f,
+           vbatt.load_w * 1e3f, vbatt_charging(&vbatt), vbatt_low);
 }
 
 static const char *read_reset_reason(void) {
@@ -847,6 +882,7 @@ int main(void) {
         .aim_deadband_deg = WING_AIM_DEADBAND_DEG,
         .fallback_s = WING_FALLBACK_S,
     };
+    vbatt_init(&vbatt, VBATT_CAPACITY_J, VBATT_LOAD_W, VBATT_START_PCT);
     wing_init(&wing_right, &wcfg);
     wing_init(&wing_left, &wcfg);
 
@@ -896,6 +932,7 @@ int main(void) {
         winglight_poll();
         read_sun();
         check_battery();
+        vbatt_tick();
         remote_step(ms); // [combined]
         control_step();
         wings_step();
@@ -907,6 +944,7 @@ int main(void) {
             current_mood = choose_mood(ms);
             eyes_draw(frame, current_mood, point.sun.error / 0.8f, ms);
             if (!nina_eyes) face_copy_frame(frame); // [combined] show Xinrong's face
+            if (hud_on) hud_battery(frame, vbatt_pct(&vbatt), vbatt_charging(&vbatt), ms);
             static uint32_t last_screen;
             if (screen_period_ms && ms - last_screen >= (uint32_t)screen_period_ms) {
                 last_screen = ms;

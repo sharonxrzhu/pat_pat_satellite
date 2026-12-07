@@ -3,16 +3,18 @@
 //     build-test/render_eyes out.pgm
 //
 // Writes one picture: each mood settled (row by row, four to a row), then the easing from idle to happy, a blink and
-// a search sweep, one frame every 80 ms as on the satellite. Each tile is the 128 x 64 screen with a 4 px border.
+// a search sweep, one frame every 80 ms as on the satellite, then the virtual battery gauge over the face: 100 %, 47 %
+// charging (two frames), 5 %. Each tile is the 128 x 64 screen with a 4 px border.
 #include <stdio.h>
 #include <string.h>
 
 #include "../src/eyes.h"
+#include "../src/hud.h"
 
 #define TW 132 // tile: screen plus border
 #define TH 68
 #define COLS 4
-#define ROWS 5
+#define ROWS 6
 
 static unsigned char sheet[ROWS * TH][COLS * TW];
 
@@ -61,6 +63,20 @@ int main(int argc, char **argv) {
         eyes_draw(f, MOOD_SEARCH, 0.0f, ms);
         if (t % 5 == 0) put(tile++, f);
     }
+
+    // Row 6: the battery gauge (hud.c) over a happy face and a glancing one
+    settled(f, MOOD_HAPPY, 0.0f);
+    hud_battery(f, 100.0f, false, 0);
+    put(tile++, f);
+    settled(f, MOOD_TURN, 0.8f);
+    hud_battery(f, 47.0f, true, 0);
+    put(tile++, f);
+    settled(f, MOOD_TURN, 0.8f);
+    hud_battery(f, 47.0f, true, 750);
+    put(tile++, f);
+    settled(f, MOOD_TIRED, 0.0f);
+    hud_battery(f, 5.0f, false, 0);
+    put(tile++, f);
 
     FILE *o = fopen(argv[1], "wb");
     if (!o) return 1;
