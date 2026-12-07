@@ -33,6 +33,9 @@ typedef struct {
     volatile float vbus;    // supply volts
     volatile bool clear_fault;
     volatile uint32_t core0_alive; // goes up every main loop
+    volatile bool hold;            // diagnostic: hold the field still at hold_angle, ignoring the speed loop
+    volatile float hold_angle;     // electrical radians
+    volatile float hold_volts;
     // core 1 writes
     volatile motor_state_t state;
     volatile motor_fault_t fault;

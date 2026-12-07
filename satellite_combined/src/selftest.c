@@ -365,6 +365,78 @@ static void test_wheel(const selftest_ctx_t *ctx) {
            got / RPM_TO_RAD * WHEEL_SIGN, motor.volts, (unsigned long)motor.worst_tick_us);
 }
 
+// Steps the field round one mechanical turn in 60-degree electrical steps (42 for 7 pole pairs) and reads where
+// the rotor settles after each. With three good phases every step is 4096 / (6 * POLE_PAIRS) = 97.5 counts.
+// A dead or loose phase leaves some of the six sectors short (the rotor sticks) and others double.
+static void phase_sweep(const char *name, float volts, int dir) {
+    const int steps = 6 * POLE_PAIRS;
+    const float want = (float)COUNTS_PER_TURN / (float)steps;
+    float sector_sum[6] = {0};
+    int sector_n[6] = {0};
+    int lo = 99999, hi = -99999;
+    int32_t total = 0;
+    char line[6 * 42 + 16];
+    int len = 0;
+    motor.hold_volts = volts;
+    float angle = motor.hold_angle;
+    wait_ms(400);
+    uint16_t last = motor.enc_raw;
+    for (int i = 0; i < steps; i++) {
+        angle += dir * (TWO_PI_F / 6.0f);
+        motor.hold_angle = angle;
+        wait_ms(220);
+        uint16_t now = motor.enc_raw;
+        int d = (int)now - (int)last;
+        if (d > 2048) d -= 4096;
+        if (d < -2048) d += 4096;
+        last = now;
+        total += d;
+        int k = ((i % 6) + 6) % 6;
+        sector_sum[k] += (float)(d * dir);
+        sector_n[k]++;
+        if (d * dir < lo) lo = d * dir;
+        if (d * dir > hi) hi = d * dir;
+        if (len < (int)sizeof line - 8) len += snprintf(line + len, sizeof line - len, "%d ", d);
+    }
+    printf("PHASES %s steps: %s\n", name, line);
+    printf("PHASES %s sectors:", name);
+    float worst = 0.0f;
+    for (int k = 0; k < 6; k++) {
+        float mean = sector_n[k] ? sector_sum[k] / sector_n[k] : 0.0f;
+        printf(" %.0f", mean);
+        float off = fabsf(mean - want) / want;
+        if (off > worst) worst = off;
+    }
+    printf(" (want %.1f each)\n", want);
+    const char *verdict = worst < 0.25f && lo > 0 ? "PASS" : worst < 0.5f && lo > 0 ? "WARN" : "FAIL";
+    result(name, verdict, "%.1f V %s: one turn moved %ld counts (want %d), steps %d to %d, worst sector %.0f%% off",
+           volts, dir > 0 ? "forward" : "back", (long)(total * dir), COUNTS_PER_TURN, lo, hi, worst * 100.0f);
+}
+
+static void test_phases(const selftest_ctx_t *ctx) {
+    if (!ctx->idle) {
+        result("phases", "FAIL", "refused: `stop` first");
+        return;
+    }
+    if (ctx->vbat < VBAT_PRESENT) {
+        result("phases", "FAIL", "refused: no battery");
+        return;
+    }
+    if (motor.state == MOTOR_FAULT) {
+        motor.clear_fault = true;
+        wait_ms(50);
+    }
+    motor.want_run = false;
+    motor.hold_angle = 0.0f;
+    motor.hold_volts = ALIGN_VOLTS;
+    motor.hold = true;
+    phase_sweep("phases.fwd", ALIGN_VOLTS, 1);
+    phase_sweep("phases.back", ALIGN_VOLTS, -1);
+    phase_sweep("phases.fwd_strong", 1.75f * ALIGN_VOLTS, 1);
+    motor.hold = false;
+    if (motor.state == MOTOR_FAULT) result("phases", "FAIL", "driver fault during the sweep: %s", motor_fault_name(motor.fault));
+}
+
 // --- dispatch --------------------------------------------------------------------------------------
 
 bool selftest_run(const char *which, const selftest_ctx_t *ctx) {
@@ -390,6 +462,7 @@ bool selftest_run(const char *which, const selftest_ctx_t *ctx) {
 #undef RUN
     if (!strcmp(which, "servos")) known = true, test_servos(ctx);
     if (!strcmp(which, "wheel")) known = true, test_wheel(ctx);
+    if (!strcmp(which, "phases")) known = true, test_phases(ctx);
     if (!known) printf("TEST UNKNOWN %s\n", which);
     printf("TEST END pass=%d fail=%d warn=%d look=%d\n", n_pass, n_fail, n_warn, n_look);
     return known;
@@ -397,5 +470,5 @@ bool selftest_run(const char *which, const selftest_ctx_t *ctx) {
 
 void selftest_list(void) {
     printf("tests: all (nothing moves), i2c, imu, adc, light, enc, driver, wifi, oled, led, buzzer; "
-           "moving: servos, wheel\n");
+           "moving: servos, wheel, phases (steps the field round one turn)\n");
 }
