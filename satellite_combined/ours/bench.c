@@ -90,7 +90,7 @@ static void scan(void) {
         }
         printf(n ? "\n" : "  nothing\n");
     }
-    printf("expected I2C0: 0x68 MPU, 0x48 ADS, 0x23 rear light, 0x3C OLED, 0x36 bottom encoder\n");
+    printf("expected I2C0: 0x68 MPU, 0x23 rear light, 0x3C OLED (no ADS1115; bottom compass off)\n");
     printf("expected I2C1: 0x36 wheel encoder, 0x23 front-right light, 0x5C front-left light\n");
 }
 

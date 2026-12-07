@@ -36,7 +36,7 @@ static void result(const char *name, const char *verdict, const char *fmt, ...) 
     if (!strcmp(verdict, "PASS")) n_pass++;
     else if (!strcmp(verdict, "FAIL")) n_fail++;
     else if (!strcmp(verdict, "WARN")) n_warn++;
-    else n_look++;
+    else if (strcmp(verdict, "SKIP")) n_look++; // SKIP: switched off in config.h, not counted
 }
 
 static void wait_ms(uint32_t ms) {
@@ -54,17 +54,25 @@ static void test_i2c(void) {
     static const struct {
         uint8_t addr;
         const char *name;
-    } want[] = {{ADDR_MPU, "MPU-6050"}, {ADDR_ADS, "ADS1115"}, {ADDR_BH_REAR, "rear BH1750 (J6)"},
-                {ADDR_OLED, "OLED (J5)"}, {ADDR_AS5600_BODY, "bottom AS5600 (J18/J19)"}};
+    } want[] = {{ADDR_MPU, "MPU-6050"}, {ADDR_BH_REAR, "rear BH1750 (J6)"},
+                {ADDR_OLED, "OLED (J5)"}};
     for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
         char name[24];
         snprintf(name, sizeof name, "i2c0.%02x", want[i].addr);
         if (sensors_probe(want[i].addr)) result(name, "PASS", "%s answers at 0x%02X", want[i].name, want[i].addr);
         else result(name, "FAIL", "%s not answering at 0x%02X: check its 4 wires and 3V3", want[i].name, want[i].addr);
     }
+    // The bottom compass: a GY-271 can carry any of three chips, each at its own address
+    sensors_body_reinit();
+    if (!BODY_COMPASS)
+        result("i2c0.compass", "SKIP", "bottom compass off (BODY_COMPASS 0)");
+    else if (sensors.body_chip)
+        result("i2c0.compass", "PASS", "bottom compass (J18/J19) answers: %s at 0x%02X", sensors.body_chip, sensors.body_addr);
+    else
+        result("i2c0.compass", "FAIL", "bottom compass (GY-271, J18/J19) not answering at 0x0D, 0x1E or 0x2C: check its 4 wires and 3V3");
     // Anything else on the bus is a surprise: a second board at the wrong address, or a short
     for (int a = 0x08; a < 0x78; a++) {
-        bool known = false;
+        bool known = sensors.body_addr && a == sensors.body_addr;
         for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) known |= want[i].addr == a;
         if (!known && sensors_probe((uint8_t)a)) result("i2c0.extra", "WARN", "something unexpected answers at 0x%02X", a);
     }
@@ -131,7 +139,7 @@ static void test_imu(void) {
 }
 
 // Two cells in series across 47 ohm stay near 2 V in full sun and far lower under a lamp. Over about 3 V the input is
-// near the ADS1115's 3.6 V limit (the 10k guard limits the current): something other than the cells is on that pin.
+// near the Pico ADC's 3.3 V top (the 10k guard limits the current): something other than the cells is on that pin.
 #define WING_SANE_MV 3000.0f
 
 static void judge_wing(const char *name, const char *pin, float mv, float uw, float range, bool clipped) {
@@ -146,19 +154,19 @@ static void judge_wing(const char *name, const char *pin, float mv, float uw, fl
 static void test_adc(const selftest_ctx_t *ctx) {
     (void)ctx;
     sensors_read_adc_all();
-    if (!sensors.adc_ok) {
-        result("adc", "FAIL", "ADS1115 not answering");
-        return;
-    }
-    result("adc", "PASS", "ADS1115 converting");
+    result("adc", "PASS", "Pico ADC: battery GP26, wings GP27 and GP28");
     float v = sensors.battery_ok ? sensors.vbat : 0.0f;
     if (!VBAT_SENSE) result("adc.battery", "WARN", "not read: no divider fitted (VBAT_SENSE 0), watch the DROK display"); // [combined]
     else if (v < VBAT_PRESENT) result("adc.battery", "WARN", "%.2f V: no battery, running on USB (or J1 pin 3 open)", v);
     else if (v < VBAT_CUTOFF) result("adc.battery", "FAIL", "%.2f V: under the %.1f V cutoff, charge it", v, VBAT_CUTOFF);
     else result("adc.battery", "PASS", "%.2f V (%d cells, %.2f V each)", v, BATTERY_CELLS, v / BATTERY_CELLS);
-    judge_wing("adc.wing_right", "A1", sensors.wing_right_mv, sensors.wing_right_uw, sensors.wing_right_range,
+    if (!sensors.solar_on) {
+        result("adc.wings", "SKIP", "solar reading off (SOLAR_SENSE 0): `solar on`, then test adc");
+        return;
+    }
+    judge_wing("adc.wing_right", "GP27", sensors.wing_right_mv, sensors.wing_right_uw, sensors.wing_right_range,
                sensors.wing_right_clipped);
-    judge_wing("adc.wing_left", "A3", sensors.wing_left_mv, sensors.wing_left_uw, sensors.wing_left_range,
+    judge_wing("adc.wing_left", "GP28", sensors.wing_left_mv, sensors.wing_left_uw, sensors.wing_left_range,
                sensors.wing_left_clipped);
 }
 
@@ -188,15 +196,42 @@ static void test_encoders(void) {
         result("enc.wheel", "FAIL", "wheel AS5600 (J7/J16, I2C1) not answering");
     else
         judge_magnet("enc.wheel", motor.enc_status, motor.enc_agc, motor.enc_magnitude, NAN); // as of start-up or the last `clear`
-    // bottom AS5600 on this core's bus
-    uint8_t st, agc;
-    uint16_t mag;
-    if (!sensors_body_health(&st, &agc, &mag)) {
-        result("enc.body", "FAIL", "bottom AS5600 (J18/J19, I2C0) not answering");
+    // bottom compass (GY-271) on this core's bus: a few readings, to see the field's size and steadiness
+    if (!BODY_COMPASS) {
+        result("enc.body", "SKIP", "bottom compass off (BODY_COMPASS 0)");
         return;
     }
-    sensors_read_body();
-    judge_magnet("enc.body", st, agc, mag, sensors.body_angle * RAD_TO_DEG);
+    if (!sensors.body_chip && !sensors_body_reinit()) {
+        result("enc.body", "FAIL", "bottom compass (GY-271, J18/J19, I2C0) not answering");
+        return;
+    }
+    bool over = false;
+    float lo = 1e9f, hi = 0;
+    int got = 0;
+    for (int i = 0; i < 10; i++) {
+        sensors_read_body();
+        if (sensors.body_ok) {
+            got++;
+            over |= sensors.body_saturated;
+            lo = fminf(lo, sensors.body_gauss);
+            hi = fmaxf(hi, sensors.body_gauss);
+        }
+        wait_ms(20);
+    }
+    char at[40] = ", not calibrated: run calbody";
+    if (sensors.body_cal) snprintf(at, sizeof at, ", angle %.1f deg", sensors.body_angle * RAD_TO_DEG);
+    if (got == 0)
+        result("enc.body", "FAIL", "%s found at start but gives no readings now", sensors.body_chip);
+    else if (over)
+        result("enc.body", "FAIL", "%s maxed out (over 8 gauss): magnet too close, it needs about 18 mm or more",
+               sensors.body_chip);
+    else if (hi < 1.0f)
+        result("enc.body", "WARN", "%s sees only %.2f gauss, about Earth's field: is the magnet in place?%s",
+               sensors.body_chip, hi, at);
+    else if (!sensors.body_cal)
+        result("enc.body", "WARN", "%s sees %.2f gauss%s", sensors.body_chip, hi, at);
+    else
+        result("enc.body", "PASS", "%s sees %.2f gauss (steady to %.2f)%s", sensors.body_chip, hi, hi - lo, at);
 }
 
 static void test_oled(void) {

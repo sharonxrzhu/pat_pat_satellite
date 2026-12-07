@@ -50,6 +50,11 @@ static struct {
 
 static void out_chars(const char *buf, int len) {
     if (!k.client) return; // nobody listening: don't queue up stale output for the next station
+    uint32_t used = (k.tx_head + TX_SIZE - k.tx_tail) % TX_SIZE;
+    if ((uint32_t)len > TX_SIZE - 1 - used) { // all or nothing, so a full buffer never splices two lines together
+        k.dropped++;
+        return;
+    }
     for (int i = 0; i < len; i++) {
         uint32_t next = (k.tx_head + 1) % TX_SIZE;
         if (next == k.tx_tail) {
@@ -97,9 +102,10 @@ static err_t on_receive(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t er
         tcp_arg(pcb, NULL);
         tcp_recv(pcb, NULL);
         tcp_err(pcb, NULL);
-        if (tcp_close(pcb) != ERR_OK) tcp_abort(pcb);
-        if (pcb == k.client) drop_client();
-        return ERR_OK;
+        bool aborted = tcp_close(pcb) != ERR_OK;
+        if (aborted) tcp_abort(pcb);
+        if (pcb == k.client) drop_client(); // only forgets it and empties the buffers
+        return aborted ? ERR_ABRT : ERR_OK; // lwIP must not touch an aborted pcb again
     }
     for (struct pbuf *q = p; q; q = q->next) {
         const char *d = q->payload;

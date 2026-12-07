@@ -49,6 +49,11 @@ static void request_send(void);
 
 static void out_chars(const char *buf, int len) {
     if (!b.listening) return; // nobody there: don't save up old output for the next station
+    uint32_t used = (b.tx_head + TX_SIZE - b.tx_tail) % TX_SIZE;
+    if ((uint32_t)len > TX_SIZE - 1 - used) { // all or nothing, so a full buffer never splices two lines together
+        b.dropped++;
+        return;
+    }
     for (int i = 0; i < len; i++) {
         uint32_t next = (b.tx_head + 1) % TX_SIZE;
         if (next == b.tx_tail) {

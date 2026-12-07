@@ -5,9 +5,13 @@
 #pragma once
 
 // --- Pico 2 W pins, matching the top-drawer perfboard (ece-satellite/boards/top-drawer) ----------
-// I2C0 (core 0): MPU-6050, ADS1115, rear BH1750, OLED, bottom AS5600 (body angle on the stand)
+// I2C0 (core 0): MPU-6050, rear BH1750, OLED, bottom compass (GY-271: body angle on the stand)
 #define PIN_SDA0 0
 #define PIN_SCL0 1
+// Pico ADC: battery divider, and each wing's load through its 10k guard
+#define PIN_ADC_BATTERY 26
+#define PIN_ADC_WING_RIGHT 27
+#define PIN_ADC_WING_LEFT 28
 // I2C1 (core 1): wheel AS5600 under the motor, the two front BH1750s
 #define PIN_SDA1 10
 #define PIN_SCL1 11
@@ -44,11 +48,17 @@
 
 // --- I2C addresses ---------------------------------------------------------------------------------
 #define ADDR_MPU 0x68
-#define ADDR_ADS 0x48
 #define ADDR_BH_REAR 0x23
 #define ADDR_OLED 0x3C
 #define ADDR_AS5600 0x36      // wheel encoder, on I2C1
-#define ADDR_AS5600_BODY 0x36 // bottom encoder, on I2C0: same chip and address, so it needs the other bus
+// Bottom compass, a GY-271 on I2C0 in place of the lost bottom AS5600 (2026-12-07). GY-271 boards carry one of
+// three chips; the firmware uses whichever answers.
+// BODY_COMPASS 0: the final build does not use it. The firmware never talks to it, `status` says it is off, and
+// `calbody`/`bodycal` refuse. Set to 1 to bring it back. The pointing never used it either way.
+#define BODY_COMPASS 0
+#define ADDR_QMC5883L 0x0D
+#define ADDR_HMC5883L 0x1E
+#define ADDR_QMC5883P 0x2C
 #define ADDR_BH_FRONT_RIGHT 0x23 // on I2C1
 #define ADDR_BH_FRONT_LEFT 0x5C  // on I2C1
 
@@ -56,6 +66,10 @@
 #define SUN_SIGN 1.0f   // +1 if a torch on the sensor called left reads a positive sun error
 #define GYRO_SIGN 1.0f  // +1 if turning the satellite anticlockwise from above reads positive
 #define WHEEL_SIGN 1.0f // +1 if `wheel 300` spins the wheel anticlockwise from above
+
+// Bottom compass calibration. `calbody` measures it and prints a "BODYCAL ..." line; the ground station keeps that
+// and sends it back each time it connects. To keep it with no station, paste the numbers after "BODYCAL v1" here:
+// #define BODY_CAL_SAVED ax, ay, cx, cy, w00, w01, w11, sign, zero
 
 // --- Motor -----------------------------------------------------------------------------------------
 #define POLE_PAIRS 7       // ASSUMED: 2204 with 14 poles. The startup alignment checks it
@@ -78,7 +92,7 @@
 #define VBAT_DIVIDER (122.0f / 22.0f) // 100k over 22k
 #define VBAT_CUTOFF (3.3f * BATTERY_CELLS)
 #define VBAT_PRESENT 5.0f  // under this there is no battery, only USB
-// [combined] No 100k/22k divider fitted for now (ADS1115 A0 left open). With 0 the
+// [combined] No 100k/22k divider fitted for now (GP26 left open). With 0 the
 // firmware does not read the battery: the motor runs without a battery reading, and
 // the tired face comes from use instead. Set to 1 when the divider goes back on.
 #define VBAT_SENSE 0
@@ -89,6 +103,11 @@
 #define REST_PER_S 2.0f       // then it recovers: tired to normal in about 20 s
 #define TIRED_ON 80.0f        // tired face from here up
 #define TIRED_OFF 40.0f       // normal face again once rested down to here
+// [combined] Remote turning: after the stick is let go (or the remote is lost) the motor turns off once the
+// wheel is under REMOTE_STOP_RPM and the body still for REMOTE_SETTLE_MS, or after REMOTE_IDLE_STOP_MS regardless
+#define REMOTE_STOP_RPM 150.0f
+#define REMOTE_SETTLE_MS 2000
+#define REMOTE_IDLE_STOP_MS 30000
 
 // --- Satellite. ASSUMED: from the CAD and the simulator -------------------------------------------
 #define BODY_INERTIA 1.24e-3f
@@ -113,8 +132,12 @@
 
 // --- Solar wings ------------------------------------------------------------------------------------
 // Each wing's two cells are in series (inner + to outer -) across a 47 ohm load, so the dimmer cell sets the current
-// (about 2 V at most in full sun, under the ADS1115's 3.6 V limit). The ADS1115 reads the load's voltage through a 10k guard:
-// right wing on A1, left wing on A3 (A0 is the battery). Power is V squared over the load.
+// (about 2 V at most in full sun, under the Pico ADC's 3.3 V full scale). The Pico reads the load's voltage through a 10k guard:
+// right wing on GP27, left wing on GP28 (GP26 is the battery). Power is V squared over the load.
+// SOLAR_SENSE 0: the wing voltages are not read (GP27/GP28 left alone, both read as 0), the wings do not track,
+// and `point` leaves them where they are. `solar on` turns the reading on until the next reset; set this to 1 to
+// have it on from power-up. `wing r|l <deg>` works either way.
+#define SOLAR_SENSE 0
 #define WING_LOAD_OHMS 47.0f
 #define SERVO_HZ 50
 #define SERVO_CENTER_US 1500.0f   // ASSUMED: wing flat, as in the CAD. Check with `wing r 0`

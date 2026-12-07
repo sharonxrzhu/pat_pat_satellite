@@ -13,7 +13,7 @@ and put it in the prompt log. See "Course notes" before handing any of it in.
 | | Core 1, `motor.c` | Core 0, `main.c` |
 | --- | --- | --- |
 | Rate | 5 kHz motor, 1 kHz wheel speed | 100 Hz |
-| Bus | I2C1: wheel AS5600, two front light sensors | I2C0: gyro, rear light, ADS1115 (wings, battery), OLED, bottom AS5600; PWM to the wing servos; LED, buzzer |
+| Bus | I2C1: wheel AS5600, two front light sensors | I2C0: gyro, rear light, OLED, bottom compass (GY-271); Pico ADC for the wings and battery; PWM to the wing servos; LED, buzzer |
 | Job | Keep the wheel at the speed asked for | Work out what speed to ask for |
 
 They are on separate cores because a bus can only be used by one core at a time, and the motor must never
@@ -32,17 +32,24 @@ wait for the OLED.
   backs off.
 - **Motor** (`foc_math.c`). Field oriented control, aiming the field 90 electrical degrees ahead of the rotor.
   There is no current sensor, so the current limit is done with voltage.
-- **Solar wings** (`wings.c`). The ADS1115 reads one channel per 100 Hz step: right wing (A1), left wing
-  (A3), and the battery (A0) every tenth step. Each wing is the voltage across its 47 Ω load, on the
-  ADS1115's most sensitive range (±0.256 V), stepping up a range when bright light would clip it. Power is
-  V² / 47 Ω. Each wing starts with a sweep across its whole ±85° in 15° steps (about 5 s), goes to the
+- **Solar wings** (`wings.c`). The Pico's own ADC (no ADS1115 since 2026-12-07) reads both wings every 100 Hz
+  step, right on GP27 and left on GP28, each the mean of 32 samples, and the battery (GP26) every tenth step.
+  Each wing is the voltage across its 47 Ω load (0.8 mV a count, 3.3 V full scale), so dim light reads coarser
+  than on the old ADS1115. Power is V² / 47 Ω. Each wing starts with a sweep across its whole ±85° in 15° steps (about 5 s), goes to the
   brightest spot, then steps a few degrees at a time: better keeps going, clearly worse (over 1 %) turns
   back with a smaller step. It ends up rocking a few degrees round the peak, which costs under 0.5 % of the
   power. Below `WING_DARK_UW` it holds still, and sweeps again when light comes back. The servos (GP12 right,
   GP13 left, 50 Hz) stay limp until told an angle, so the wings do not jump at power-on.
-- **Body angle** (bottom AS5600, I2C0, read every 20 ms). It sits in the bottom of the frame over a magnet on
-  the stand's fixed axle, so it gives the satellite's true angle on the stand. Both AS5600s are 0x36, which is
-  why this one is on the other bus. `status` and the log show it; the pointing does not use it yet.
+- **Body angle** (bottom compass, a GY-271 on I2C0, read every 20 ms). It replaced the lost bottom AS5600 on
+  2026-12-07, on the same J18/J19 wires (VCC, GND, SCL, SDA; DRDY unused). It rides in the bottom of the frame and
+  reads the field of the magnet on the stand's fixed axle, so it gives the satellite's angle on the stand. A
+  GY-271 carries a QMC5883L (0x0D), HMC5883L (0x1E) or QMC5883P (0x2C); the firmware uses whichever answers, at
+  +/- 8 gauss. The magnet must be far enough away not to max it out (the Ø4.26 x 2.11 mm one: about 18 mm).
+  It needs a calibration: `calbody`, then turn the body slowly by hand a full turn and a bit. It fits an ellipse
+  to the readings (src/compass.c), which cancels Earth's field, the steel nearby and the chip's tilt, and takes
+  the direction from the gyro. The numbers are lost at power-off: the ground station keeps the last `BODYCAL`
+  line and sends it back each time it connects, or paste them into `BODY_CAL_SAVED` in config.h. `status` and
+  the log show the angle; the pointing does not use it.
 - **LED and buzzer.** The status LED (GP8) blinks slowly when idle, fast on a fault or low battery, and stays
   on while locked on the sun. The buzzer (GP14) beeps at start, on a motor fault and when the battery runs
   low; `beep [ms]` sounds it by hand. If it beeps all the time and goes quiet on a beep, set `BUZZER_ON` to 0.
@@ -56,7 +63,7 @@ stalled, main loop stopped, battery under 3.3 V per cell.
 
 | Pico pin | GPIO | To |
 | --- | --- | --- |
-| 1, 2 | GP0, GP1 | I2C0 SDA, SCL: MPU-6050, ADS1115, rear BH1750 (J6), OLED (J5), bottom AS5600 (J18) |
+| 1, 2 | GP0, GP1 | I2C0 SDA, SCL: MPU-6050, rear BH1750 (J6), OLED (J5), bottom compass GY-271 (J18/J19) |
 | 4-7, 9 | GP2-GP6 | SimpleFOC IN1, IN2, IN3, EN, nFT |
 | 11 | GP8 | Status LED (D2, 330 Ω) |
 | 14, 15 | GP10, GP11 | I2C1 SDA, SCL: wheel AS5600 (J7), front BH1750s (J8 right 0x23, J15 left 0x5C) |
@@ -64,10 +71,12 @@ stalled, main loop stopped, battery under 3.3 V per cell.
 | 19 | GP14 | Buzzer (BZ1, S) |
 | 20 | GP15 | MPU-6050 INT (not used yet) |
 | 30 | RUN | Reset button (SW1) |
+| 31, 32, 34 | GP26, GP27, GP28 | ADC: battery divider (100k over 22k), right wing, left wing (each over 47 Ω, through 10k) |
 | 36 | 3V3 | Every 3.3 V board |
 | 39 | VSYS | 5 V from the converter (J1) through D1 |
 
-ADS1115: A0 battery (100k over 22k), A1 right wing, A3 left wing (each over 47 Ω, through 10k).
+No ADS1115 since 2026-12-07: the battery and wings are on the Pico ADC (GP26-GP28). On the breadboard stack the
+jumpers are bb2 c3 to bb1 j10, bb2 g5 to bb1 j9, bb2 g8 to bb1 j7 (ece-satellite/boards/breadboard/guide).
 
 ## Build and flash
 
@@ -83,6 +92,44 @@ test/run.sh
 
 That runs the logic tests on the laptop. `build-test/test_logic 6` prints scenario 6 over time.
 
+### Switched off for the final build (`src/config.h`)
+
+| Switch | Now | What 0 means | To turn on |
+| --- | --- | --- | --- |
+| `BODY_COMPASS` | 0 | The bottom GY-271 is never talked to; `status` says it is off, `calbody`/`bodycal` refuse, its self-tests say SKIP | Set 1 and rebuild |
+| `SOLAR_SENSE` | 0 | GP27/GP28 are not read, the wings read 0, `point` leaves the wings where they are and `wings on` refuses | `solar on` until the next reset, or set 1 and rebuild |
+
+`wing r|l <deg>` moves the wings by hand either way. The wings go straight to the Pico ADC (GP27 right, GP28 left,
+each across its 47 Ω load through a 10k guard): no ADS1115.
+
+## Flashing over Wi-Fi
+
+Once per Pico, over the USB cable (it wipes the flash and gives it two slots, A and B):
+
+```bash
+./flash_usb_first.sh
+```
+
+After that, with the Mac on the satellite's network (or the same Wi-Fi) and the wheel stopped:
+
+```bash
+./build.sh
+python3 ../tools/flash_wifi.py --stop
+```
+
+The satellite writes the new build into the slot it is not running from, checks it twice (CRC as it arrives, and
+again read back from flash), then reboots into it **on trial**. The new firmware keeps itself once it has run 5 s
+with its radio up. If it crashes, hangs or never gets the radio going, the boot ROM's 16 s trial runs out and the
+old firmware comes back by itself, so a bad build cannot strand the satellite out of reach. The boot ROM also
+checks each build's hash, so a damaged copy is never started.
+
+- `ota` (serial command) says which slot state it is in and the last update's result.
+- The update is refused while the wheel runs; `--stop` sends `stop` first. While it comes in (about 10 s) other
+  commands are refused, the servos go limp, and core 1 is parked for ~50 ms per 4 KB written.
+- Drag-and-drop over USB still works after the first time: hold BOOTSEL and drop `build/satellite.uf2`.
+- Without the A/B table (a Pico never run through `flash_usb_first.sh`) the update answers
+  `ERR no A/B partition table` and nothing changes.
+
 ## Serial commands
 
 Any serial monitor over USB, for example `screen /dev/tty.usbmodem* 115200`.
@@ -93,11 +140,16 @@ Any serial monitor over USB, for example `screen /dev/tty.usbmodem* 115200`.
 | `wheel 300` | Runs the wheel at 300 rpm (needs the battery) |
 | `point` | Starts sun pointing, and the wings tracking |
 | `stop` | Motor off, the wheel coasts; the wings hold where they are |
-| `wings on` / `wings off` | Wings track the light on their own / servos go limp |
+| `wings on` / `wings off` | Wings track the light on their own / servos go limp. Needs `solar on` |
+| `solar on` / `solar off` | Read the wing voltages (GP27/GP28) or not; off by default (`SOLAR_SENSE`) |
+| `ota` | Wi-Fi flashing: ready, on trial or kept, and the last update's result |
 | `wing r 30` / `wing l -20` | Holds one wing at an angle, 0 is flat |
 | `clear` | Clears a fault |
 | `log on` / `log off` | CSV at 10 Hz, for plots |
 | `calgyro` | Measures gyro drift again, keep it still |
+| `calbody` | Calibrates the body angle: stop first, then turn the body a full turn and a bit by hand. `calbody done` / `calbody stop` end it early |
+| `calbody zero` | The body's angle here becomes 0 |
+| `bodycal` / `bodycal <9 numbers>` | Prints / loads a calibration (the ground station sends it on connect) |
 | `set kp_angle 2` | Changes a number until power-off. `set` alone lists them |
 | `beep 200` | Buzzer on for 200 ms |
 | `test` / `test all` / `test imu` | Self-tests (below). `test` alone lists them |
@@ -161,11 +213,11 @@ side they look toward grows a little. `test/run.sh` draws every mood into `build
 
 | Test | Checks |
 | --- | --- |
-| `i2c` | Who answers on I2C0: MPU-6050 0x68, ADS1115 0x48, rear BH1750 0x23, OLED 0x3C, bottom AS5600 0x36 |
+| `i2c` | Who answers on I2C0: MPU-6050 0x68, rear BH1750 0x23, OLED 0x3C, bottom compass (0x0D, 0x1E or 0x2C) |
 | `imu` | WHO_AM_I, the INT wire to GP15, then gyro drift and noise over 100 samples, kept still |
-| `adc` | Battery voltage and both wings through the ADS1115 (over 3 V on a wing is flagged: two cells in series stay near 2 V) |
+| `adc` | Battery voltage and both wings on the Pico ADC (over 3 V on a wing is flagged: two cells in series stay near 2 V) |
 | `light` | All three BH1750s read and are in range |
-| `enc` | Wheel and bottom AS5600s: magnet found, not too weak or strong |
+| `enc` | Wheel AS5600: magnet found, not too weak or strong. Bottom compass: not maxed out, more than Earth's field, calibrated |
 | `driver` | SimpleFOC nFT line and the motor loop's timing |
 | `wifi` | Wi-Fi up, and Bluetooth advertising or connected |
 | `oled`, `led`, `buzzer` | Shows white then a checkerboard, blinks 3 times, beeps 3 times (LOOK) |

@@ -4,12 +4,52 @@ One firmware for the real satellite: **Nina's hardware and firmware**, plus **As
 
 | Part | From | Where |
 | --- | --- | --- |
-| Reaction wheel (FOC motor, AS5600), MPU-6050, 3 × BH1750, sun pointing, solar wings + ADS1115, battery, buzzer, LED, self-tests, Wi-Fi/BLE ground-station link | Nina, [ninaa26/pat-pat-satellite](https://github.com/ninaa26/pat-pat-satellite) at `cab699b` | `src/` (copied as-is, see "Changes to Nina's files") |
+| Reaction wheel (FOC motor, AS5600), MPU-6050, 3 × BH1750, sun pointing, solar wings and battery on the Pico ADC, buzzer, LED, self-tests, Wi-Fi/BLE ground-station link | Nina, [ninaa26/pat-pat-satellite](https://github.com/ninaa26/pat-pat-satellite) at `cab699b`, brought up to date on `ninas-branch` | `src/` (see "Changes to Nina's files") |
 | X15 remote receiver: UDP 5000 commands, ownership, 300 ms stop timeout, dance, ACK + telemetry on 5001 | Ashee | `ours/remote_link.c`, `../satellite/control.c`, `../common/protocol.c` |
 | Stick → wheel speed (Nina's rate-loop maths, driven by the stick instead of the sun) | Ashee, from Nina's `pointing.c` | `ours/drive.c` |
 | Face, touch reactions, arm gestures | Xinrong, from `emotion.c` | `ours/face.c` |
 
 Nina's original README is in [`README_nina.md`](README_nina.md): her pins, serial commands, bring-up order and self-tests all still apply.
+
+## `ninas-branch` (2026-12-07)
+
+Nina's latest firmware merged in under the team's changes (every `[combined]` edit kept), plus fixes from a full
+code review. Not run on hardware yet.
+
+**Hardware choices for the final build** (`src/config.h`):
+
+- **No ADS1115.** The battery divider and both solar wings go straight to the Pico ADC: GP26 battery, GP27 right
+  wing, GP28 left wing (each across its 47 Ω load, through a 10k guard).
+- **Solar reading off for now:** `SOLAR_SENSE 0`. The wings read 0, `point` leaves them where they are, and
+  `wings on` refuses. Type `solar on` to read them until the next reset, or set `SOLAR_SENSE 1`.
+- **Bottom compass (GY-271) off:** `BODY_COMPASS 0`. The firmware never talks to it. Set 1 to bring it back.
+
+**Flashing over Wi-Fi.** Once over USB: `./flash_usb_first.sh` (gives the flash two slots, A and B). After that,
+with the wheel stopped: `./build.sh && python3 ../tools/flash_wifi.py --stop`. The new build goes into the spare
+slot and boots on trial; if it doesn't get its radio up within the boot ROM's 16 s window, the old firmware comes
+back by itself. Details in README_nina.md, "Flashing over Wi-Fi".
+
+**Safety fixes from the review:**
+
+| Where | Was | Now |
+| --- | --- | --- |
+| `src/motor.c` | Overspeed trip (2600 rpm) is out of reach on 2S, so a wheel running away the wrong way never stopped | New `runaway` fault: fast against the target and not slowing for 0.3 s |
+| `src/motor.c` | A 10 ms encoder dropout read as 2700 rpm (false overspeed) and kept pushing on a frozen angle | Speed from the time the counts really cover; no push once the angle is 2 reads old |
+| `src/motor.c` | Alignment could start on a coasting wheel | Waits for the wheel to stop |
+| `src/main.c` | Gyro or light sensors dying mid-run kept their last value; a frozen gyro ramps the wheel to its limit | Pointing and remote turning stop after 0.2 s of failed reads |
+| `src/main.c` | Nothing noticed if core 1 (motor loop) died with the driver on | Core 0 switches the driver off |
+| `src/main.c` | `test` ran while pointing, freezing control for seconds; the loop then ran missed steps back to back | `test` needs `stop` first; a late loop restarts its clock |
+| `src/main.c` (remote) | After any remote turn the motor stayed on forever, with no battery cutoff | Motor turns off once the wheel has bled down after the stick is let go (30 s at most) |
+| `src/main.c` (remote) | The remote could turn the wheel with a dead gyro | Refused, as `point` is |
+| `src/main.c` | No battery reading: vbus assumed 7.4 V, so a full pack ran ~13 % over the current limit | Assumes a full 8.4 V |
+| `ours/drive.c` | Letting go of the stick barely braked (≈4 s from 30°/s), or sped the body up | Brakes the body to rest first, then unloads the wheel |
+| `src/main.c` (gestures) | A wing flap during tracking skewed the tracking | Tracking pauses while a gesture plays |
+| `remote/main.c`, `satellite/control.c` | STOP was given up after 250 ms, held back during the bench test, and refused from a second remote | Retried until ACKed (~10 s), ends the bench test, accepted from anyone |
+| `src/link.c`, `src/ble.c` | A full output buffer spliced half-lines together | Whole printf or nothing |
+| `src/link.c` | lwIP misuse after an abort in the receive callback | Returns `ERR_ABRT` |
+| `src/main.c` | `status` read past the end of a string; `wheel nan` got through | Fixed |
+| `CMakeLists.txt` | An open but unread USB terminal could block printf 500 ms and fault the motor | Gives up after 2 ms |
+| `src/motor.c` | Bluetooth's flash writes were refused (core 1 couldn't be paused) | Core 1 can be paused for flash writes |
 
 ## What changes on the hardware
 

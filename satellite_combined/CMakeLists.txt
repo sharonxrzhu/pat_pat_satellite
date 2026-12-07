@@ -14,6 +14,7 @@ add_executable(satellite
     src/motor.c
     src/sensors.c
     src/foc_math.c
+    src/compass.c
     src/pointing.c
     src/eyes.c
     src/servos.c
@@ -21,6 +22,7 @@ add_executable(satellite
     src/link.c
     src/selftest.c
     src/ble.c
+    src/ota.c
     # [combined]
     ours/remote_link.c
     ours/drive.c
@@ -37,8 +39,11 @@ target_link_libraries(satellite
     pico_stdlib
     pico_multicore
     hardware_i2c
+    hardware_adc
     hardware_pwm
     hardware_clocks
+    pico_flash
+    boot_uf2_headers
 )
 
 # Wi-Fi to the ground station (link.c), on boards with the radio. lwipopts.h is in src/.
@@ -64,9 +69,20 @@ else()
     target_compile_definitions(satellite PRIVATE LINK_HAS_WIFI=0 LINK_HAS_BLE=0)
 endif()
 
+# Serial over the USB cable, not the UART pins. A terminal left open but not reading would otherwise block each
+# printf for 500 ms, as long as core 1 waits before stopping the motor for a stalled main loop: give up after 2 ms.
+target_compile_definitions(satellite PRIVATE PICO_STDIO_USB_STDOUT_TIMEOUT_US=2000)
 # Serial over the USB cable, not the UART pins
 pico_enable_stdio_usb(satellite 1)
 pico_enable_stdio_uart(satellite 0)
+
+# Flashing over Wi-Fi (src/ota.c) on the Pico 2 W: the flash holds two slots, A and B (partitions.json, installed
+# once over USB by flash_usb_first.sh). Each build is hashed, so the boot ROM refuses a damaged copy, and marked
+# "try before you buy": after an update it boots on trial and goes back to the old slot unless it keeps itself.
+if (PICO_RP2350)
+    target_compile_definitions(satellite PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
+    pico_hash_binary(satellite)
+endif()
 
 pico_add_extra_outputs(satellite)
 

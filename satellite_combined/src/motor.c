@@ -8,6 +8,7 @@
 #include "hardware/gpio.h"
 #include "hardware/i2c.h"
 #include "hardware/pwm.h"
+#include "pico/flash.h"
 #include "pico/multicore.h"
 #include "pico/time.h"
 
@@ -31,6 +32,11 @@
 #define ENCODER_FAILS_ALLOWED 50   // 10 ms worth
 #define STALL_SECONDS 1.0f
 #define CORE0_QUIET_TICKS 2500     // half a second
+#define ENCODER_GAP_US (3 * FOC_PERIOD_US) // a longer gap between good reads may alias: leave it out of the speed
+#define STALE_ANGLE_FAILS 2        // after this many missed reads the angle is too old to aim the field with
+#define RUNAWAY_RAD_S 50.0f        // about 480 rpm against the target...
+#define RUNAWAY_SLOWING 10.0f      // ...and not slowing by at least this much (rad/s)...
+#define RUNAWAY_S 0.3f             // ...for this long: the field is pushing the wrong way
 
 #define TICK_S (FOC_PERIOD_US * 1e-6f)
 #define RPM_TO_RAD (TWO_PI_F / 60.0f)
@@ -128,6 +134,9 @@ static struct {
     int encoder_fails;
     float speed;
     int32_t window_counts;
+    uint32_t window_us;   // time the counts in the window cover (good reads only)
+    uint64_t last_read_us;
+    float wrong_time, wrong_from; // runaway check
     int divider;
     uint32_t light_tick;
 
@@ -164,16 +173,38 @@ static void drive(float uq, float theta_e) {
 
 static void speed_loop(void) {
     float dt = TICK_S * WHEEL_DIVIDER;
-    float measured = (float)m.window_counts * RAD_PER_COUNT / dt;
+    // Counts over the time they really cover: a missed read no longer lumps two ticks' turning into one window
+    if (m.window_us > 0) {
+        float measured = (float)m.window_counts * RAD_PER_COUNT / ((float)m.window_us * 1e-6f);
+        m.speed += 0.2f * (measured - m.speed); // about a 5 ms smoothing time
+    }
     m.window_counts = 0;
-    m.speed += 0.2f * (measured - m.speed); // about a 5 ms smoothing time
+    m.window_us = 0;
     motor.speed = m.speed;
 
     if (fabsf(m.speed) > WHEEL_TRIP_RPM * RPM_TO_RAD) {
         fail(FAULT_OVERSPEED);
         return;
     }
-    if (motor.state != MOTOR_RUN) return;
+    if (motor.state != MOTOR_RUN) {
+        m.wrong_time = 0.0f;
+        return;
+    }
+
+    // Running away the wrong way: turning against the target, fast, and not slowing down. A mis-aimed field does
+    // this, and on 2S the wheel tops out near 2000 rpm, under WHEEL_TRIP_RPM, so overspeed would never catch it.
+    // Braking from the other direction slows by far more than RUNAWAY_SLOWING in RUNAWAY_S, so it is not caught.
+    if (m.speed * motor.target < 0.0f && fabsf(m.speed) > RUNAWAY_RAD_S) {
+        if (m.wrong_time == 0.0f) m.wrong_from = fabsf(m.speed);
+        m.wrong_time += dt;
+        if (fabsf(m.speed) < m.wrong_from - RUNAWAY_SLOWING) m.wrong_time = 0.0f; // slowing: braking, fine
+        else if (m.wrong_time > RUNAWAY_S) {
+            fail(FAULT_RUNAWAY);
+            return;
+        }
+    } else {
+        m.wrong_time = 0.0f;
+    }
 
     m.limits.vmax = motor.vbus / 1.732f * 0.95f;
     m.volts = wheel_pi_step(&m.pi, motor.target, m.speed, dt, &m.limits);
@@ -247,7 +278,9 @@ static void clear_fault(void) {
     m.aligned = false;
     m.speed = 0.0f;
     m.window_counts = 0;
+    m.window_us = 0;
     m.encoder_fails = 0;
+    m.last_read_us = time_us_64();
     m.have_angle = encoder_setup() && read_raw_angle(&m.last_raw);
     if (m.have_angle) {
         motor.state = MOTOR_OFF;
@@ -278,7 +311,13 @@ static void tick(void) {
         int16_t d = counts_delta(raw, m.last_raw);
         m.last_raw = raw;
         m.raw = raw;
-        m.window_counts += d;
+        uint64_t now = time_us_64();
+        uint32_t gap = (uint32_t)(now - m.last_read_us);
+        m.last_read_us = now;
+        if (gap <= ENCODER_GAP_US) { // after a long gap the turn may have wrapped: keep the angle, not the speed
+            m.window_counts += d;
+            m.window_us += gap;
+        }
         if (motor.state == MOTOR_ALIGN) m.moved_counts += d;
         m.encoder_fails = 0;
     } else if (++m.encoder_fails > ENCODER_FAILS_ALLOWED && motor.state != MOTOR_FAULT) {
@@ -296,10 +335,13 @@ static void tick(void) {
         m.stall_time = 0.0f;
         motor.volts = 0.0f;
     } else if (s == MOTOR_OFF) {
-        driver_enable(true);
-        if (m.aligned) {
+        if (!m.aligned && fabsf(m.speed) > 5.0f) {
+            driver_enable(false); // still coasting: the alignment would count the coasting as its own sweep
+        } else if (m.aligned) {
+            driver_enable(true);
             motor.state = MOTOR_RUN;
         } else {
+            driver_enable(true);
             m.align_step = ALIGN_START;
             m.align_time = 0.0f;
             motor.state = MOTOR_ALIGN;
@@ -310,8 +352,9 @@ static void tick(void) {
         // Aim where the rotor is by now, not where it was when the encoder sampled it
         float mech = (float)m.raw * RAD_PER_COUNT + m.speed * SENSOR_LATENCY_S;
         float theta = wrap_2pi((float)(POLE_PAIRS * m.dir) * mech - m.offset);
-        // Forward field turns the encoder the way `dir` says, so the volts follow that sign
-        drive((float)m.dir * m.volts, theta);
+        // Forward field turns the encoder the way `dir` says, so the volts follow that sign. With the angle a few
+        // missed reads old the field could point anywhere: no push until the encoder answers again
+        drive(m.encoder_fails > STALE_ANGLE_FAILS ? 0.0f : (float)m.dir * m.volts, theta);
     }
 
     if (++m.divider >= WHEEL_DIVIDER) {
@@ -322,6 +365,8 @@ static void tick(void) {
 }
 
 static void core1_main(void) {
+    // Lets core 0 park this core in RAM for a moment while it writes flash (Wi-Fi update, Bluetooth pairing keys)
+    flash_safe_execute_core_init();
     uint64_t next = time_us_64();
     for (;;) {
         next += FOC_PERIOD_US;
@@ -342,7 +387,7 @@ static void core1_main(void) {
 
 const char *motor_fault_name(motor_fault_t f) {
     static const char *names[] = {"none", "no encoder", "no magnet", "rotor did not move", "wrong pole pairs",
-                                  "driver", "overspeed", "stall", "main loop stopped"};
+                                  "driver", "overspeed", "stall", "main loop stopped", "runaway (wrong way)"};
     return (unsigned)f < sizeof names / sizeof names[0] ? names[f] : "unknown";
 }
 

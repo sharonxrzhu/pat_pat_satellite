@@ -9,6 +9,7 @@ typedef struct {
     float wheel_cmd;     // rad/s
     float integral;
     float bleed;
+    float still_s;       // how long the body has been still since the stick was let go
 } drive_t;
 
 void  drive_reset(drive_t *d, float wheel_speed);

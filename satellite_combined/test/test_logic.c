@@ -272,7 +272,9 @@ static const scenario_t scenarios[] = {
     {"seals out, 60 deg", 60, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4},
     {"seals out, -90 deg", -90, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4},
     {"seals out, sun behind", 170, 60, 1, 0.2f, 5, 3000, 100, 0, 15, 4},
-    {"sealed, sun behind", 170, 60, 1, 1, 5, 3000, 100, 0, 25, 4},
+    // On the 2S pack the motor runs out of voltage sooner, so sealed bearings take about 28 s for this turn (21 s on 3S).
+    // Pat Pat flies with the seals out; this case only has to show it still gets there.
+    {"sealed, sun behind", 170, 60, 1, 1, 5, 3000, 100, 0, 30, 4},
     {"seals out, sun moves 3 deg/s", 10, 60, 1, 0.2f, 5, 3000, 100, 0.05f, 8, 6},
     {"sealed, sun moves 0.5 deg/s", 10, 120, 1, 1, 5, 3000, 100, 0.0087f, 8, 6},
     {"body inertia +50 %", 60, 40, 1.5f, 1, 5, 3000, 100, 0, 10, 4},
@@ -331,14 +333,14 @@ static wing_run_t fly_wing(float sun, float sun2, float switch_s, float peak_uw,
         float cmd = wing_step(&w, fmaxf(p, 0.0f), dt);
         float slew = 500.0f * dt;
         actual += fmaxf(-slew, fminf(slew, cmd - actual));
-        last_cmd = cmd;
         if (t > seconds - 10.0f) { // the last 10 s
-            travel += fabsf(cmd - last_cmd);
+            travel += fabsf(cmd - last_cmd); // (was after last_cmd = cmd, so it always added 0)
             float e = fabsf(actual - fmaxf(-WING_LIMIT_DEG, fminf(WING_LIMIT_DEG, light)));
             sum += e;
             n++;
             if (e > worst) worst = e;
         }
+        last_cmd = cmd;
     }
     return (wing_run_t){sum / (float)n, worst, actual, travel};
 }

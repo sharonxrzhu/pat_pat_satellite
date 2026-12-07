@@ -11,3 +11,5 @@ cc -O2 -Wall -Wextra -o build-test/render_eyes test/render_eyes.c src/eyes.c -lm
 cc -O2 -Wall -Wextra -shared -fPIC -o build-test/libeyes.dylib src/eyes.c -lm
 cc -O2 -Wall -Wextra -o build-test/test_logic test/test_logic.c src/foc_math.c src/pointing.c src/wings.c -lm
 ./build-test/test_logic
+cc -O2 -Wall -Wextra -o build-test/test_compass test/test_compass.c src/compass.c -lm
+./build-test/test_compass

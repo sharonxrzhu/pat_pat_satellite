@@ -1,9 +1,12 @@
 #include "sensors.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "compass.h"
 #include "config.h"
+#include "hardware/adc.h"
 #include "hardware/gpio.h"
 #include "hardware/i2c.h"
 #include "pico/time.h"
@@ -22,30 +25,45 @@
 #define MPU_PWR_MGMT_1 0x6B
 #define MPU_LSB_PER_DPS 131.0f // at +/- 250 deg/s
 
-// ADS1115: one conversion at a time, single-shot, 860 samples/s (1.2 ms each), comparator off. Each control step
-// reads the conversion started on the step before and starts the next channel, so the bus never waits on it.
-#define ADS_RESULT_REG 0x00
-#define ADS_CONFIG_REG 0x01
-#define ADS_START 0x8000
-#define ADS_SINGLE 0x0100
-#define ADS_860SPS 0x00E0
-#define ADS_NO_COMP 0x0003
-#define ADS_MUX(ch) ((uint16_t)((4 + (ch)) << 12)) // single-ended, against GND
-#define ADS_BATTERY_CH 0
-#define ADS_WING_RIGHT_CH 1
-#define ADS_WING_LEFT_CH 3
-// Input ranges: PGA code 1 is +/- 4.096 V; 2..5 are 2.048, 1.024, 0.512 and 0.256 V
-#define ADS_BATTERY_PGA 1
-#define ADS_WING_MOST_SENSITIVE 5
-#define ADS_WING_LEAST_SENSITIVE 1 // 4.096 V: two cells in series can pass 2.048 V in bright light
-#define ADS_UP_RANGE 29000   // over this, use the next bigger range
-#define ADS_DOWN_RANGE 7000  // under this, the next smaller range still fits it with room (x2 is 14000)
+// Battery and wings on the Pico's own ADC. 12 bits over 3.3 V, about 0.8 mV a count;
+// each reading averages a burst of samples (2 us each) to beat the ADC's few counts of noise.
+#define ADC_FULL_SCALE_V 3.3f
+#define ADC_COUNTS 4096.0f
+#define ADC_BATTERY_INPUT (PIN_ADC_BATTERY - 26)
+#define ADC_WING_RIGHT_INPUT (PIN_ADC_WING_RIGHT - 26)
+#define ADC_WING_LEFT_INPUT (PIN_ADC_WING_LEFT - 26)
+#define ADC_WING_SAMPLES 32
+#define ADC_BATTERY_SAMPLES 16
+#define ADC_CLIP_COUNTS 4090.0f
 
-// AS5600 (bottom, body angle)
-#define AS5600_STATUS 0x0B
-#define AS5600_RAW_ANGLE 0x0C
-#define AS5600_MAGNET_FOUND 0x20
-#define AS5600_TO_RAD (6.2831853f / 4096.0f)
+// Bottom compass, GY-271. From the datasheets; the QMC5883P has not been tried on a real board yet.
+// QMC5883L: X Y Z little-endian from 0x00, status 0x06 (bit 1 overflow), control 0x09, set/reset period 0x0B
+#define QMC_L_DATA 0x00
+#define QMC_L_CONTROL 0x09
+#define QMC_L_SET_RESET 0x0B
+#define QMC_L_CONTINUOUS_200HZ_8G 0x1D // 512 oversampling, +/- 8 gauss, 200 Hz, continuous
+#define QMC_L_PER_GAUSS 3000.0f
+// HMC5883L: X Z Y (that order) big-endian from 0x03, -4096 on overflow
+#define HMC_CONFIG_A 0x00
+#define HMC_CONFIG_B 0x01
+#define HMC_MODE 0x02
+#define HMC_DATA 0x03
+#define HMC_75HZ 0x18
+#define HMC_8_1G 0xE0
+#define HMC_PER_GAUSS 230.0f
+// QMC5883P: chip id 0x80 at 0x00, X Y Z little-endian from 0x01, status 0x09 (bit 1 overflow)
+#define QMC_P_ID 0x00
+#define QMC_P_DATA 0x01
+#define QMC_P_STATUS 0x09
+#define QMC_P_CONTROL1 0x0A
+#define QMC_P_CONTROL2 0x0B
+#define QMC_P_SIGNS 0x29
+#define QMC_P_PER_GAUSS 3750.0f // at +/- 8 gauss
+#define BODY_FULL_SCALE 32000    // a QMC reading this big has hit the end of its range
+#define BODY_CAL_MAX 3000        // 60 s of readings at 50 a second
+#define BODY_CAL_TURN 6.98f      // 400 degrees: the gyro says the body has gone round once, with room
+#define BODY_CAL_TIMEOUT_US 60000000
+#define BODY_CAL_MAX_GAP 0.6f    // no more than 35 degrees of the circle with no reading in it
 
 #define BH_POWER_ON 0x01
 #define BH_CONTINUOUS_LOW_RES 0x13
@@ -60,11 +78,6 @@ static bool write_bytes(uint8_t addr, const uint8_t *b, int n) {
 static bool write8(uint8_t addr, uint8_t reg, uint8_t v) {
     uint8_t b[2] = {reg, v};
     return write_bytes(addr, b, 2);
-}
-
-static bool write16(uint8_t addr, uint8_t reg, uint16_t v) {
-    uint8_t b[3] = {reg, (uint8_t)(v >> 8), (uint8_t)v};
-    return write_bytes(addr, b, 3);
 }
 
 static bool read16(uint8_t addr, uint8_t reg, int16_t *out) {
@@ -150,18 +163,196 @@ void sensors_read_rear(void) {
     if (sensors.rear_ok) sensors.lux_rear = (float)((b[0] << 8) | b[1]) * BH_LUX_PER_COUNT;
 }
 
-static bool body_status(void) {
-    uint8_t reg = AS5600_STATUS, st;
-    if (i2c_write_timeout_us(I2C_BUS, ADDR_AS5600_BODY, &reg, 1, true, TIMEOUT_US) != 1) return false;
-    if (i2c_read_timeout_us(I2C_BUS, ADDR_AS5600_BODY, &st, 1, false, TIMEOUT_US) != 1) return false;
-    sensors.body_magnet = (st & AS5600_MAGNET_FOUND) != 0;
+// --- Bottom compass ------------------------------------------------------------------------------------
+
+typedef enum { CHIP_NONE, CHIP_QMC5883L, CHIP_HMC5883L, CHIP_QMC5883P } chip_t;
+static chip_t body_chip = CHIP_NONE;
+static compass_cal_t body_cal;
+static struct {
+    bool running;
+    int n;
+    float gyro_turn; // radians, signed the satellite's way (anticlockwise from above is positive)
+    uint64_t start_us, last_us;
+    int16_t s[BODY_CAL_MAX][3];
+} cal_run;
+
+static float per_gauss(void) {
+    return body_chip == CHIP_HMC5883L ? HMC_PER_GAUSS : body_chip == CHIP_QMC5883P ? QMC_P_PER_GAUSS : QMC_L_PER_GAUSS;
+}
+
+static bool body_setup(void) {
+    uint8_t id[3];
+    body_chip = CHIP_NONE;
+    sensors.body_chip = NULL;
+    sensors.body_addr = 0;
+    if (sensors_read_regs(ADDR_QMC5883P, QMC_P_ID, id, 1)) {
+        body_chip = CHIP_QMC5883P;
+        sensors.body_addr = ADDR_QMC5883P;
+        sensors.body_chip = "QMC5883P";
+        write8(ADDR_QMC5883P, QMC_P_SIGNS, 0x06);    // axis signs, as the datasheet's example
+        write8(ADDR_QMC5883P, QMC_P_CONTROL2, 0x08); // +/- 8 gauss, set and reset on
+        return write8(ADDR_QMC5883P, QMC_P_CONTROL1, 0xCD); // 200 Hz, normal mode
+    }
+    if (sensors_read_regs(ADDR_QMC5883L, QMC_L_CONTROL, id, 1)) {
+        body_chip = CHIP_QMC5883L;
+        sensors.body_addr = ADDR_QMC5883L;
+        sensors.body_chip = "QMC5883L";
+        write8(ADDR_QMC5883L, QMC_L_SET_RESET, 0x01); // the datasheet says always 0x01
+        return write8(ADDR_QMC5883L, QMC_L_CONTROL, QMC_L_CONTINUOUS_200HZ_8G);
+    }
+    if (sensors_read_regs(ADDR_HMC5883L, 0x0A, id, 3)) {
+        body_chip = CHIP_HMC5883L;
+        sensors.body_addr = ADDR_HMC5883L;
+        sensors.body_chip = "HMC5883L";
+        write8(ADDR_HMC5883L, HMC_CONFIG_A, HMC_75HZ);
+        write8(ADDR_HMC5883L, HMC_CONFIG_B, HMC_8_1G);
+        return write8(ADDR_HMC5883L, HMC_MODE, 0x00); // continuous
+    }
+    return false;
+}
+
+// One reading, counts, in the chip's own X Y Z. Sets *over if it hit the end of its range.
+static bool body_reading(int16_t v[3], bool *over) {
+    uint8_t b[7];
+    *over = false;
+    switch (body_chip) {
+    case CHIP_QMC5883L:
+        if (!sensors_read_regs(ADDR_QMC5883L, QMC_L_DATA, b, 7)) return false;
+        for (int k = 0; k < 3; k++) v[k] = (int16_t)(b[2 * k] | (b[2 * k + 1] << 8));
+        *over = (b[6] & 0x02) != 0;
+        break;
+    case CHIP_QMC5883P:
+        if (!sensors_read_regs(ADDR_QMC5883P, QMC_P_DATA, b, 6)) return false;
+        for (int k = 0; k < 3; k++) v[k] = (int16_t)(b[2 * k] | (b[2 * k + 1] << 8));
+        if (sensors_read_regs(ADDR_QMC5883P, QMC_P_STATUS, b + 6, 1)) *over = (b[6] & 0x02) != 0;
+        break;
+    case CHIP_HMC5883L:
+        if (!sensors_read_regs(ADDR_HMC5883L, HMC_DATA, b, 6)) return false;
+        v[0] = (int16_t)((b[0] << 8) | b[1]);
+        v[2] = (int16_t)((b[2] << 8) | b[3]);
+        v[1] = (int16_t)((b[4] << 8) | b[5]);
+        for (int k = 0; k < 3; k++) *over |= v[k] == -4096;
+        break;
+    default:
+        return false;
+    }
+    for (int k = 0; k < 3; k++) *over |= v[k] >= BODY_FULL_SCALE || v[k] <= -BODY_FULL_SCALE;
     return true;
 }
 
+static void cal_finish(void) {
+    cal_run.running = false;
+    int n = cal_run.n;
+    compass_cal_t c = {0};
+    float err = 0;
+    if (!compass_fit((const int16_t(*)[3])cal_run.s, n, &c, &err)) {
+        printf("calbody: failed, %d readings did not make a clean circle%s. Old calibration kept\n", n,
+               sensors.body_saturated ? " (the chip was maxed out: magnet too close)" : "");
+        return;
+    }
+    float gap = compass_biggest_gap(&c, (const int16_t(*)[3])cal_run.s, n);
+    if (gap > BODY_CAL_MAX_GAP) {
+        printf("calbody: failed, %.0f deg of the turn had no readings: turn it a full turn, steadily. Old calibration kept\n",
+               gap * 57.2958f);
+        return;
+    }
+    float turned = compass_turned(&c, (const int16_t(*)[3])cal_run.s, n);
+    if (fabsf(cal_run.gyro_turn) > 3.14f) {
+        c.sign = (turned > 0) == (cal_run.gyro_turn > 0) ? 1.0f : -1.0f;
+    } else {
+        c.sign = 1.0f;
+        printf("calbody: the gyro saw no turn, so the angle's direction is a guess: check it grows anticlockwise\n");
+    }
+    c.zero = compass_raw_angle(&c, cal_run.s[0]);
+    body_cal = c;
+    sensors.body_cal = true;
+    printf("calbody: done, %d readings over %.0f deg, fit within %.1f deg, chip axes %c%c. 0 deg is where it "
+           "started\n", n, fabsf(turned) * 57.2958f, err, "XYZ"[c.ax], "XYZ"[c.ay]);
+    sensors_body_cal_print();
+}
+
 void sensors_read_body(void) {
-    int16_t raw;
-    sensors.body_ok = read16(ADDR_AS5600_BODY, AS5600_RAW_ANGLE, &raw);
-    if (sensors.body_ok) sensors.body_angle = (float)(raw & 0x0FFF) * AS5600_TO_RAD;
+#if !BODY_COMPASS
+    sensors.body_ok = false; // switched off in config.h: never touch the bus for it
+    return;
+#endif
+    int16_t v[3];
+    bool over;
+    sensors.body_ok = body_reading(v, &over);
+    if (!sensors.body_ok) return;
+    memcpy(sensors.body_raw, v, sizeof v);
+    sensors.body_saturated = over;
+    float g = per_gauss();
+    sensors.body_gauss = sqrtf((float)v[0] * v[0] + (float)v[1] * v[1] + (float)v[2] * v[2]) / g;
+    if (sensors.body_cal) sensors.body_angle = compass_angle(&body_cal, v);
+
+    if (cal_run.running) {
+        uint64_t now = time_us_64();
+        cal_run.gyro_turn += sensors.gyro * GYRO_SIGN * (float)(now - cal_run.last_us) * 1e-6f;
+        cal_run.last_us = now;
+        if (cal_run.n < BODY_CAL_MAX) memcpy(cal_run.s[cal_run.n++], v, sizeof v);
+        static int last_quarter;
+        int quarter = (int)(fabsf(cal_run.gyro_turn) / 1.5708f);
+        if (cal_run.n == 1) last_quarter = 0;
+        if (quarter > last_quarter) {
+            last_quarter = quarter;
+            printf("calbody: %d deg\n", quarter * 90);
+        }
+        if (fabsf(cal_run.gyro_turn) >= BODY_CAL_TURN || cal_run.n >= BODY_CAL_MAX ||
+            now - cal_run.start_us > BODY_CAL_TIMEOUT_US)
+            cal_finish();
+    }
+}
+
+bool sensors_body_cal_start(void) {
+    if (!BODY_COMPASS) return false;
+    if (body_chip == CHIP_NONE && !body_setup()) return false;
+    cal_run.running = true;
+    cal_run.n = 0;
+    cal_run.gyro_turn = 0;
+    cal_run.start_us = cal_run.last_us = time_us_64();
+    return true;
+}
+
+void sensors_body_cal_end(bool use_it) {
+    if (!cal_run.running) return;
+    if (use_it) cal_finish();
+    else cal_run.running = false;
+}
+
+bool sensors_body_cal_running(void) {
+    return cal_run.running;
+}
+
+bool sensors_body_cal_load(const float v[9]) {
+    if (!BODY_COMPASS) return false;
+    compass_cal_t c = {.ax = (int)v[0], .ay = (int)v[1], .cx = v[2], .cy = v[3], .w00 = v[4], .w01 = v[5],
+                       .w11 = v[6], .sign = v[7] < 0 ? -1.0f : 1.0f, .zero = v[8], .ok = true};
+    if (c.ax < 0 || c.ax > 2 || c.ay < 0 || c.ay > 2 || c.ax == c.ay) return false;
+    if (!(c.w00 * c.w11 - c.w01 * c.w01 > 0)) return false; // must squash onto a circle, not a line
+    body_cal = c;
+    sensors.body_cal = true;
+    return true;
+}
+
+void sensors_body_cal_print(void) {
+    if (!sensors.body_cal) {
+        printf("BODYCAL none\n");
+        return;
+    }
+    printf("BODYCAL v1 %d %d %.2f %.2f %.6e %.6e %.6e %d %.5f\n", body_cal.ax, body_cal.ay, body_cal.cx, body_cal.cy,
+           body_cal.w00, body_cal.w01, body_cal.w11, body_cal.sign < 0 ? -1 : 1, body_cal.zero);
+}
+
+void sensors_body_zero(void) {
+    if (!sensors.body_cal || !sensors.body_ok) return;
+    body_cal.zero = compass_raw_angle(&body_cal, sensors.body_raw);
+    sensors.body_angle = 0;
+}
+
+bool sensors_body_reinit(void) {
+    sensors.body_ok = BODY_COMPASS && body_setup();
+    return sensors.body_ok;
 }
 
 bool sensors_probe(uint8_t addr) {
@@ -178,89 +369,60 @@ bool sensors_read_regs(uint8_t addr, uint8_t reg, uint8_t *buf, int n) {
     return i2c_read_timeout_us(I2C_BUS, addr, buf, n, false, TIMEOUT_US) == n;
 }
 
-bool sensors_body_health(uint8_t *status, uint8_t *agc, uint16_t *magnitude) {
-    uint8_t b[3];
-    if (!sensors_read_regs(ADDR_AS5600_BODY, AS5600_STATUS, status, 1)) return false;
-    if (!sensors_read_regs(ADDR_AS5600_BODY, 0x1A, b, 3)) return false; // AGC, then MAGNITUDE high and low
-    *agc = b[0];
-    *magnitude = (uint16_t)(((b[1] & 0x0F) << 8) | b[2]);
-    sensors.body_magnet = (*status & AS5600_MAGNET_FOUND) != 0;
-    return true;
+// Mean of n samples of one ADC input, in counts
+static float adc_mean(unsigned input, int n) {
+    adc_select_input(input);
+    uint32_t sum = 0;
+    for (int i = 0; i < n; i++) sum += adc_read();
+    return (float)sum / (float)n;
 }
 
-static float range_volts(int pga) {
-    return 4.096f / (float)(1 << (pga - 1));
-}
-
-static bool ads_start(int ch, int pga) {
-    uint16_t cfg = ADS_START | ADS_MUX(ch) | (uint16_t)(pga << 9) | ADS_SINGLE | ADS_860SPS | ADS_NO_COMP;
-    return write16(ADDR_ADS, ADS_CONFIG_REG, cfg);
-}
-
-// The round: right wing, left wing, right, left, ... and the battery every tenth slot.
-typedef struct {
-    int ch, pga;
-} ads_job_t;
-
-static int wing_pga[2] = {ADS_WING_MOST_SENSITIVE, ADS_WING_MOST_SENSITIVE}; // [0] right, [1] left
-static ads_job_t pending = {-1, 0};
-static unsigned slot;
-
-static ads_job_t next_job(void) {
-    unsigned k = slot++ % 10;
-    if (k == 9) return (ads_job_t){ADS_BATTERY_CH, ADS_BATTERY_PGA};
-    int side = (int)(k & 1u);
-    return (ads_job_t){side ? ADS_WING_LEFT_CH : ADS_WING_RIGHT_CH, wing_pga[side]};
-}
-
-static void store(ads_job_t job, int16_t raw) {
-    float volts = (float)raw * range_volts(job.pga) / 32768.0f;
-    if (job.ch == ADS_BATTERY_CH) {
-        sensors.battery_ok = true;
-        sensors.vbat = volts * VBAT_DIVIDER;
-        return;
-    }
-    // The 10k guard and the ADS1115's own input load (about 0.7 Mohm on the smallest range) read about 1 % low.
-    // That is the same at every angle, so the tracking does not care.
-    int side = job.ch == ADS_WING_LEFT_CH;
-    if (volts < 0.0f) volts = 0.0f; // a few counts below zero in the dark
+static void store_wing(int side, float counts) {
+    // The 10k guard into the ADC's high input impedance costs nothing measurable
+    float volts = counts * ADC_FULL_SCALE_V / ADC_COUNTS;
     float mv = volts * 1000.0f;
     float uw = volts * volts / WING_LOAD_OHMS * 1e6f;
-    bool clipped = raw >= 32767;
+    bool clipped = counts >= ADC_CLIP_COUNTS;
     if (side) {
         sensors.wing_left_mv = mv, sensors.wing_left_uw = uw, sensors.wing_left_clipped = clipped;
-        sensors.wing_left_range = range_volts(job.pga);
+        sensors.wing_left_range = ADC_FULL_SCALE_V;
     } else {
         sensors.wing_right_mv = mv, sensors.wing_right_uw = uw, sensors.wing_right_clipped = clipped;
-        sensors.wing_right_range = range_volts(job.pga);
+        sensors.wing_right_range = ADC_FULL_SCALE_V;
     }
-    // Pick the range for this wing's next reading
-    int mag = raw < 0 ? -raw : raw;
-    if (mag > ADS_UP_RANGE && wing_pga[side] > ADS_WING_LEAST_SENSITIVE) wing_pga[side]--;
-    else if (mag < ADS_DOWN_RANGE && wing_pga[side] < ADS_WING_MOST_SENSITIVE) wing_pga[side]++;
 }
 
+static unsigned slot;
+
+// Every control step: both wings, and the battery every tenth step. About 150 us.
 void sensors_read_adc(void) {
-    if (pending.ch >= 0) {
-        int16_t raw;
-        sensors.adc_ok = read16(ADDR_ADS, ADS_RESULT_REG, &raw);
-        if (sensors.adc_ok) store(pending, raw);
-        else if (pending.ch == ADS_BATTERY_CH) sensors.battery_ok = false;
+    if (sensors.solar_on) {
+        store_wing(0, adc_mean(ADC_WING_RIGHT_INPUT, ADC_WING_SAMPLES));
+        store_wing(1, adc_mean(ADC_WING_LEFT_INPUT, ADC_WING_SAMPLES));
     }
-    pending = next_job();
-    if (!ads_start(pending.ch, pending.pga)) {
-        sensors.adc_ok = false;
-        pending.ch = -1;
+    if (slot++ % 10 == 0) {
+        float volts = adc_mean(ADC_BATTERY_INPUT, ADC_BATTERY_SAMPLES) * ADC_FULL_SCALE_V / ADC_COUNTS;
+        sensors.vbat = volts * VBAT_DIVIDER;
+        sensors.battery_ok = true;
+    }
+}
+
+void sensors_solar(bool on) {
+    if (on && !sensors.solar_on) {
+        adc_gpio_init(PIN_ADC_WING_RIGHT); // analog: no digital input, no pulls
+        adc_gpio_init(PIN_ADC_WING_LEFT);
+    }
+    sensors.solar_on = on;
+    if (!on) { // off reads as no light at all
+        sensors.wing_right_mv = sensors.wing_left_mv = 0.0f;
+        sensors.wing_right_uw = sensors.wing_left_uw = 0.0f;
+        sensors.wing_right_clipped = sensors.wing_left_clipped = false;
     }
 }
 
 void sensors_read_adc_all(void) {
-    // Ten slots cover both wings and the battery; a few rounds let the wing ranges settle
-    for (int i = 0; i < 30; i++) {
-        sensors_read_adc();
-        sleep_ms(2);
-    }
-    sensors_read_adc(); // collect the last one
+    slot = 0; // so this call reads the battery too
+    sensors_read_adc();
 }
 
 void sensors_init(void) {
@@ -278,11 +440,20 @@ void sensors_init(void) {
     uint8_t on = BH_POWER_ON, mode = BH_CONTINUOUS_LOW_RES;
     sensors.rear_ok = write_bytes(ADDR_BH_REAR, &on, 1) && write_bytes(ADDR_BH_REAR, &mode, 1);
 
-    sensors.body_ok = body_status();
-    if (sensors.body_ok) sensors_read_body();
+    sensors.body_ok = BODY_COMPASS && body_setup();
+#if BODY_COMPASS && defined(BODY_CAL_SAVED)
+    static const float saved[9] = {BODY_CAL_SAVED};
+    sensors_body_cal_load(saved);
+#endif
+    if (sensors.body_ok) {
+        sleep_ms(15); // the first reading takes a few ms
+        sensors_read_body();
+    }
 
-    sensors.adc_ok = ads_start(ADS_BATTERY_CH, ADS_BATTERY_PGA);
-    pending = sensors.adc_ok ? (ads_job_t){ADS_BATTERY_CH, ADS_BATTERY_PGA} : (ads_job_t){-1, 0};
-    sensors.wing_right_range = sensors.wing_left_range = range_volts(ADS_WING_MOST_SENSITIVE);
+    adc_init();
+    adc_gpio_init(PIN_ADC_BATTERY); // analog: no digital input, no pulls
+    sensors_solar(SOLAR_SENSE);
+    sensors.adc_ok = true; // inside the Pico: nothing to answer or not
+    sensors.wing_right_range = sensors.wing_left_range = ADC_FULL_SCALE_V;
     sensors.oled_ok = oled_init();
 }
