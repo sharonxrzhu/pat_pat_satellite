@@ -77,8 +77,10 @@ DRAWER_REAR = -E + REC        # rear plates' outer face, z -73.5
 PLATE_T = 3.5
 SPLIT_Y = 117.9               # the two rear plates meet here
 TAB_W = 10.0
-TAB_WEDGE = 4.6               # the wedge under each drawer tab (the rails' rebates are cut long enough for it)
-POWER_TAB_Y, TOP_TAB_Y = 95.0, 152.0
+TAB_OUT = COL_IN + 7.0      # drawer tab's outer end: the countersunk M3 head (6.4 mm) sits wholly on the tab
+TAB_SCREW_X = COL_IN + 3.0
+TAB_WEDGE = TAB_OUT - FLOOR_HALF   # keep the wedge under the longer tab at 45 deg
+POWER_TAB_Y, TOP_TAB_Y = 104.0, 152.0   # power tab's wedge stays above the lower corner screw (bore ends y 90)
 
 # front panel
 PANEL_Z0, PANEL_Z1 = E - REC - 3.5, E - REC      # z 70-73.5
@@ -294,9 +296,9 @@ def side_right():
         w -= cyl_y(COL_C, sz * COL_C, 163.0, SIDE_TOP + 1, M3)
     # drawer plate tabs: a rebate in the rear rail, the screw along z, nut from the rail's inner (x) face
     for y in (POWER_TAB_Y, TOP_TAB_Y):
-        w -= box(COL_IN - 0.01, COL_IN + 4.3, y - TAB_W / 2 - TAB_WEDGE - 0.3, y + TAB_W / 2 + 0.3, -E - 1, DRAWER_REAR + PLATE_T + 0.3)
-        w -= rod((COL_IN + 2.0, y, -E - 1), (COL_IN + 2.0, y, -COL_IN + 0.5), M3)
-        w -= nut_slot((COL_IN + 2.0, y, -66.0), (0, 0, 1), (-1, 0, 0), 2.0)
+        w -= box(COL_IN - 0.01, TAB_OUT + 0.3, y - TAB_W / 2 - TAB_WEDGE - 0.3, y + TAB_W / 2 + 0.3, -E - 1, DRAWER_REAR + PLATE_T + 0.3)
+        w -= rod((TAB_SCREW_X, y, -E - 1), (TAB_SCREW_X, y, -COL_IN + 0.5), M3)
+        w -= nut_slot((TAB_SCREW_X, y, -66.0), (0, 0, 1), (-1, 0, 0), TAB_SCREW_X - COL_IN)
     # wing servo in the servo bar: case through the bar (its top flush with the skin's outer face), tabs on the bar's
     # inner face, room inside the tabs for the rest of the case
     hw = 6.1 + 0.3
@@ -530,11 +532,11 @@ def drawer(floor_y, plate_y0, plate_y1, tab_y):
         d -= Pos(s * FLOOR_HALF, floor_y + FLOOR_T / 2, DRAWER_FRONT) * Rot(0, 45, 0) * Box(4.0, FLOOR_T + 1, 4.0)
     d += box(-FLOOR_HALF, FLOOR_HALF, plate_y0, plate_y1, DRAWER_REAR, DRAWER_REAR + PLATE_T)
     for s in signs():
-        d += box(s * FLOOR_HALF - s * 0.01, s * (COL_IN + 4.0), tab_y - TAB_W / 2, tab_y + TAB_W / 2, DRAWER_REAR, DRAWER_REAR + PLATE_T)
+        d += box(s * FLOOR_HALF - s * 0.01, s * TAB_OUT, tab_y - TAB_W / 2, tab_y + TAB_W / 2, DRAWER_REAR, DRAWER_REAR + PLATE_T)
         y0 = tab_y - TAB_W / 2                                              # 45 deg wedge under the tab: prints without support
-        pts = [(s * (FLOOR_HALF - 0.01), y0 + 0.01), (s * (COL_IN + 4.0), y0 + 0.01), (s * (FLOOR_HALF - 0.01), y0 - TAB_WEDGE)]
+        pts = [(s * (FLOOR_HALF - 0.01), y0 + 0.01), (s * TAB_OUT, y0 + 0.01), (s * (FLOOR_HALF - 0.01), y0 - TAB_WEDGE)]
         d += Pos(0, 0, DRAWER_REAR) * extrude(Plane.XY * Polygon(*pts, align=None), PLATE_T, dir=(0, 0, 1))
-        d -= csk((s * (COL_IN + 2.0), tab_y, DRAWER_REAR), (0, 0, 1), PLATE_T + 1)
+        d -= csk((s * TAB_SCREW_X, tab_y, DRAWER_REAR), (0, 0, 1), PLATE_T + 1)
     gy = plate_y0 + 0.5 * (plate_y1 - plate_y0) if plate_y1 - plate_y0 < 55 else plate_y0 + 22.0
     d -= rounded_slot(0, gy, DRAWER_REAR - 1, DRAWER_REAR + 1.8, 40.0, 9.0, 4.4)   # finger grip, 1.8 deep
     for s in signs():                                                       # gussets: plate to floor

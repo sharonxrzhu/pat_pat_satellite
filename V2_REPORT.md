@@ -173,14 +173,14 @@ The 10 plates in `cad/v2/print/pat-pat-v2.3mf`, sliced headless in Bambu Studio:
 | 1 | grey | base ring | 2.0 h | 66 g |
 | 2 | grey | both side frames | 3.8 h | 124 g |
 | 3 | grey | motor cross (upside down) | 1.0 h | 30 g |
-| 4 | grey | both drawers | 3.4 h | 127 g |
+| 4 | grey | both drawers | 3.4 h | 128 g |
 | 5 | white | front panel, 2 wings, axle (5 mm brim) | 2.7 h | 82 g |
 | 6 | black | eye mask (0.12 mm, ironed), stand, AS5600 carrier | 1.7 h | 50 g |
 | 7 | grey | both side skins | 2.0 h | 76 g |
 | 8 | grey | bottom skin | 1.0 h | 40 g |
 | 9 | grey | top cap (lid down) | 2.9 h | 83 g |
 | 10 | grey | top ring | 0.9 h | 29 g |
-|   |   | **total** | **21.3 h** | **707 g** |
+|   |   | **total** | **21.3 h** | **708 g** |
 
 Changes against stringing, all already set in the file:
 

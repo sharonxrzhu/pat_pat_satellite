@@ -293,7 +293,7 @@ def assemble(src):
         n += 1
     for k, (y, host) in enumerate(((V.POWER_TAB_Y, "tray1.tray"), (V.TOP_TAB_Y, "tray2.tray"))):
         for sx in V.signs():
-            x = sx * (V.COL_IN + 2.0)
+            x = sx * V.TAB_SCREW_X
             I.append(inst(f"ds{k}{sx + 1}", "m3-oval-screw-10mm", "Drawer screw M3 x 10", (x, y, V.DRAWER_REAR + 1.7), [-0.707107, 0, 0, 0.707107], on=host))
             I.append(inst(f"dn{k}{sx + 1}", "m3-nut", "Drawer nut", (x, y, -66.0 - 1.25), [0.707107, 0, 0, 0.707107]))
     for k, pts in V.MODULE_POSTS.items():
