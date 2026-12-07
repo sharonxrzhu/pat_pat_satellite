@@ -5,7 +5,7 @@
 #pragma once
 
 // --- Pico 2 W pins, matching the top-drawer perfboard (ece-satellite/boards/top-drawer) ----------
-// I2C0 (core 0): MPU-6050, rear BH1750, OLED, bottom compass (GY-271: body angle on the stand)
+// I2C0 (core 0): MPU-6050, rear BH1750, the two eye OLEDs, bottom compass (GY-271: body angle on the stand)
 #define PIN_SDA0 0
 #define PIN_SCL0 1
 // Pico ADC: battery divider, and each wing's load through its 10k guard
@@ -15,12 +15,18 @@
 // I2C1 (core 1): only the wheel AS5600 under the motor. (v1's two front "ear" BH1750s are gone in v2)
 #define PIN_SDA1 10
 #define PIN_SCL1 11
-// v2: two BH1750 (GY-302) on each wing tip, each wing on its own software I2C bus (core 0, bit-banged, 100 kHz),
-// with 4.7k pull-ups to 3V3 on the board. Free pins after this: GP7, GP20, GP21, GP22.
-#define PIN_WING_LEFT_SDA 16
-#define PIN_WING_LEFT_SCL 17
-#define PIN_WING_RIGHT_SDA 18
-#define PIN_WING_RIGHT_SCL 19
+// v2: four BH1750 (GY-302) in a strip at each wing tip, a 4-quadrant coarse sun sensor: upper-inner, lower-inner,
+// upper-outer, lower-outer. Four software I2C buses (core 0, bit-banged, 100 kHz), each carrying one inner or one
+// outer pair (upper at 0x23, lower at 0x5C). Pull-ups: the GY-302 boards' own (each has them); if the edges are slow
+// on a scope, add 4.7k from SDA and SCL to 3V3. This uses every free GPIO: none left.
+#define PIN_WING_LEFT_INNER_SDA 16
+#define PIN_WING_LEFT_INNER_SCL 17
+#define PIN_WING_LEFT_OUTER_SDA 20
+#define PIN_WING_LEFT_OUTER_SCL 21
+#define PIN_WING_RIGHT_INNER_SDA 18
+#define PIN_WING_RIGHT_INNER_SCL 19
+#define PIN_WING_RIGHT_OUTER_SDA 22
+#define PIN_WING_RIGHT_OUTER_SCL 7
 #define WING_I2C_HZ 100000
 // SimpleFOC Mini
 #define PIN_IN1 2
@@ -61,7 +67,11 @@
 #define I2C1_HZ 400000
 #define ADDR_MPU 0x68
 #define ADDR_BH_REAR 0x23
-#define ADDR_OLED 0x3C
+// v2: two SSD1306 OLEDs, one eye each, both on I2C0. "Left" and "right" as you look at the satellite's face. The
+// right one is moved to 0x3D with the address resistor on its back. Swap these two if the eyes come out crossed.
+#define ADDR_OLED_LEFT 0x3C
+#define ADDR_OLED_RIGHT 0x3D
+#define ADDR_OLED ADDR_OLED_LEFT // until the second screen is drawn: one screen, the left eye
 #define ADDR_AS5600 0x36      // wheel encoder, on I2C1
 // Bottom compass, a GY-271 on I2C0 in place of the lost bottom AS5600 (2026-12-07). GY-271 boards carry one of
 // three chips; the firmware uses whichever answers.
@@ -74,7 +84,7 @@
 #define ADDR_QMC5883L 0x0D
 #define ADDR_HMC5883L 0x1E
 #define ADDR_QMC5883P 0x2C
-// Wing light sensors, the same two addresses on each wing's bus
+// Wing light sensors, the same two addresses on each of the four wing buses
 #define ADDR_BH_WING_UPPER 0x23 // ADDR pin low: the sensor tilted toward the wing's upper edge
 #define ADDR_BH_WING_LOWER 0x5C // ADDR pin high: tilted toward the lower edge
 // BH1750 measurement time, 31..254 (datasheet default 69). Lower reads brighter light before it saturates at 65535
@@ -88,6 +98,9 @@
 // -1 if that wing's upper and lower sensors (0x23 / 0x5C) went on the other way round. NOT checked on hardware yet
 #define WING_TILT_SIGN_RIGHT 1.0f
 #define WING_TILT_SIGN_LEFT 1.0f
+// v2: +1 if the inner pair of each wing really is on the bus named INNER above. -1 if the inner and outer plugs went on
+// the other way round (all four wings' pairs swapped alike). NOT checked on hardware yet
+#define WING_INNER_SIGN 1.0f
 // v2: these three are the defaults. `cal` measures them (gyro against the bottom compass, wheel against the body's
 // reaction) and saves them to flash; at power-on the saved ones replace these (calib.c). `cal show` prints both.
 #define GYRO_SIGN_DEFAULT -1.0f // +1 if turning the satellite anticlockwise from above reads positive. Measured
@@ -167,11 +180,16 @@ extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
 #define LOCK_LEAVE_DEG 3.0f    // drifted away: correct again
 #define BLEED_RATE 20.0f       // rad/s^2, top speed for slowing the wheel against bearing friction
 #define DARK_LUX 80.0f         // ASSUMED: below this on every sensor there is no sun
-// v2 wing light sensors: the printed wedge at each wing tip (see pointing.h for the maths)
-#define WING_SENSOR_TILT_DEG 25.0f // each normal tilted this far from the wing's face, about the hinge: upper sensor
-                                   // toward the wing's upper edge, lower sensor toward its lower edge
-#define WING_SENSOR_CANT_DEG 20.0f // both also canted this far outward, toward their own wing tip
-#define WING_SENSOR_DARK_LUX 40.0f // ASSUMED: a wing's two sensors (room light off) must add up to this to aim on them
+// v2 wing light sensors: the sensor strip at each wing tip (see pointing.h for the maths)
+#define HEAD_TILT_DEG 20.0f  // each normal tilted this far from the wing's face about the hinge: upper sensors toward
+                             // the wing's upper edge, lower sensors toward its lower edge
+#define HEAD_CANT_DEG 15.0f  // and this far about the wing's own vertical axis: outer sensors toward the wing tip,
+                             // inner sensors toward the body
+#define WING_SENSOR_DARK_LUX 40.0f // ASSUMED: a wing's sensors (room light off) must add up to this to aim on them
+#define WING_GAIN_MIN 0.5f   // `cal` equalises the eight sensors under even light; a gain outside these is refused
+#define WING_GAIN_MAX 2.0f   // (a covered or dirty sensor, or light that is not even)
+#define WING_GAIN_AUTO_SPREAD 0.25f // plain `cal` (light not known to be even) takes gains only within +-25 %, about
+                                    // the BH1750's own +-20 % sensitivity spread
 #define AUTO_POINT 0           // 1 starts pointing by itself at power-on, with no laptop attached
 
 // --- Eyes ------------------------------------------------------------------------------------------
@@ -187,7 +205,7 @@ extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
 #define ID_STILL_RAD_S 0.03f    // body slower than this counts as stopped (the bearing sticks)
 #define ID_MAX_BODY_DPS 230.0f  // the body faster than this: abort, the gyro is about to saturate
 
-// --- Virtual battery (vbatt.c): the wings' power charges a pretend battery, shown top right on the OLED ---------------
+// --- Virtual battery (vbatt.c): the wings' power charges a pretend battery, shown top right of the right eye -------
 // ASSUMED, to be tuned under the bulb. The brief suggested 0.1 Wh, but two wings under a halogen bulb make tens of mW
 // at most (2 V across 47 ohm is 85 mW in full sun), so 0.1 Wh would take hours to fill. 2 mWh (7.2 J) fills in about
 // 4 minutes at 30 mW and drains from full in an hour with the bulb off. `set vbatt_cap_j` and `set vbatt_load_w` change

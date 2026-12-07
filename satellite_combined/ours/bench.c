@@ -31,7 +31,17 @@
 #define VOLT_MAX   4.0f    // gimbal motors are high resistance, a few volts is plenty
 
 static uint16_t top;
-static swi2c_t wing_bus[2]; // v2 wing light sensors: [0] right GP18/19, [1] left GP16/17
+// v2 wing light sensors, four software buses: right inner GP18/19, right outer GP22/GP7, left inner GP16/17,
+// left outer GP20/21; each with an upper (0x23) and a lower (0x5C) BH1750
+static swi2c_t wing_bus[4];
+static const char *const wing_bus_name[4] = {"right inner (GP18 SDA / GP19 SCL)", "right outer (GP22 SDA / GP7 SCL)",
+                                             "left inner (GP16 SDA / GP17 SCL)", "left outer (GP20 SDA / GP21 SCL)"};
+static void wing_buses_init(void) {
+    swi2c_init(&wing_bus[0], PIN_WING_RIGHT_INNER_SDA, PIN_WING_RIGHT_INNER_SCL, WING_I2C_HZ);
+    swi2c_init(&wing_bus[1], PIN_WING_RIGHT_OUTER_SDA, PIN_WING_RIGHT_OUTER_SCL, WING_I2C_HZ);
+    swi2c_init(&wing_bus[2], PIN_WING_LEFT_INNER_SDA, PIN_WING_LEFT_INNER_SCL, WING_I2C_HZ);
+    swi2c_init(&wing_bus[3], PIN_WING_LEFT_OUTER_SDA, PIN_WING_LEFT_OUTER_SCL, WING_I2C_HZ);
+}
 static bool spinning, holding;
 static float elec_hz = 3.0f;   // electrical Hz; mechanical = elec / 7 pole pairs
 static float volts = 3.0f;
@@ -71,7 +81,8 @@ static const char *who(int bus, uint8_t a) {
     case 0x48: return "ADS1115";
     case 0x23: return bus ? "? (v2 has no light sensor on I2C1)" : "rear BH1750";
     case 0x5C: return "? (v2: 0x5C is a wing sensor, on its own bus)";
-    case 0x3C: return "OLED";
+    case 0x3C: return "left eye OLED";
+    case 0x3D: return "right eye OLED";
     case 0x36: return bus ? "wheel AS5600" : "bottom AS5600";
     default:   return "?";
     }
@@ -92,10 +103,11 @@ static void scan(void) {
         }
         printf(n ? "\n" : "  nothing\n");
     }
-    printf("expected I2C0: 0x68 MPU, 0x23 rear light, 0x3C OLED, bottom compass at 0x0D, 0x1E or 0x2C\n");
+    printf("expected I2C0: 0x68 MPU, 0x23 rear light, 0x3C left eye OLED, 0x3D right eye OLED, bottom compass at 0x0D, "
+           "0x1E or 0x2C\n");
     printf("expected I2C1: 0x36 wheel encoder only (v2)\n");
-    for (int w = 0; w < 2; w++) {
-        printf("wing bus %s:", w ? "left (GP16 SDA / GP17 SCL)" : "right (GP18 SDA / GP19 SCL)");
+    for (int w = 0; w < 4; w++) {
+        printf("wing bus %s:", wing_bus_name[w]);
         for (uint8_t a = 0x08; a < 0x78; a++)
             if (swi2c_write(&wing_bus[w], a, 0, 0)) printf("  0x%02X%s", a, a == 0x23 ? " upper BH1750" : a == 0x5C ? " lower BH1750" : " ?");
         printf("   (expected 0x23 upper, 0x5C lower)\n");
@@ -119,8 +131,7 @@ static void i2c_setup(void) {
     i2c_init(i2c0, 100000); i2c_init(i2c1, 100000);
     uint pins[4] = {PIN_SDA0, PIN_SCL0, PIN_SDA1, PIN_SCL1};
     for (int k = 0; k < 4; k++) { gpio_set_function(pins[k], GPIO_FUNC_I2C); gpio_pull_up(pins[k]); }
-    swi2c_init(&wing_bus[0], PIN_WING_RIGHT_SDA, PIN_WING_RIGHT_SCL, WING_I2C_HZ);
-    swi2c_init(&wing_bus[1], PIN_WING_LEFT_SDA, PIN_WING_LEFT_SCL, WING_I2C_HZ);
+    wing_buses_init();
 }
 
 static void probe(void) {
@@ -221,8 +232,8 @@ static void imu_line(void) {
            v[4] / 131.0f, v[5] / 131.0f, v[6] / 131.0f, v[3] / 340.0f + 36.53f);
 }
 
-// OLED test: SSD1306 at 0x3C (or 0x3D) on I2C0. Draws a border and two eyes,
-// and flips the screen to inverted every second so you can see it is alive.
+// OLED test, v2: the two eye SSD1306s at 0x3C (left) and 0x3D (right) on I2C0. Each gets a border and one eye
+// (on the side toward the other screen's), and flips to inverted every second so you can see it is alive.
 static bool oled_stream = false;
 static uint8_t oled_addr;
 static bool oled_cmds(uint8_t a, const uint8_t *c, int n) {
@@ -234,32 +245,33 @@ static void oled_line(void) {
     static const uint8_t setup[] = {0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0x8D, 0x14,
         0x20, 0x02, 0xA1, 0xC8, 0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0xAF};
     static bool inv;
-    oled_addr = 0;
-    if (oled_cmds(0x3C, setup, sizeof setup)) oled_addr = 0x3C;
-    else if (oled_cmds(0x3D, setup, sizeof setup)) oled_addr = 0x3D;
-    if (!oled_addr) {
-        printf("OLED: NOT ANSWERING (needs VCC->pin 36, GND->pin 38, SDA->pin 1, SCL->pin 2)\n");
-        return;
-    }
-    for (int page = 0; page < 8; page++) {
-        uint8_t where[3] = {(uint8_t)(0xB0 | page), 0x00, 0x10}, b[129];
-        b[0] = 0x40;
-        for (int x = 0; x < 128; x++) {
-            uint8_t v = 0;
-            if (x == 0 || x == 127) v = 0xFF;
-            if (page == 0) v |= 0x01;
-            if (page == 7) v |= 0x80;
-            bool eye = (x >= 28 && x < 52) || (x >= 76 && x < 100);
-            if (eye && page >= 2 && page <= 4) v = 0xFF;
-            b[x + 1] = v;
-        }
-        oled_cmds(oled_addr, where, 3);
-        i2c_write_timeout_us(i2c0, oled_addr, b, sizeof b, false, 50000);
-    }
     inv = !inv;
-    uint8_t c = inv ? 0xA7 : 0xA6;
-    oled_cmds(oled_addr, &c, 1);
-    printf("OLED OK at 0x%02X: you should see a border + two eyes, flashing every second\n", oled_addr);
+    for (int d = 0; d < 2; d++) {
+        oled_addr = d ? 0x3D : 0x3C;
+        if (!oled_cmds(oled_addr, setup, sizeof setup)) {
+            printf("OLED %s eye: NOT ANSWERING at 0x%02X%s\n", d ? "right" : "left", oled_addr,
+                   d ? " (its address resistor moved to 0x3D?)" : "");
+            continue;
+        }
+        for (int page = 0; page < 8; page++) {
+            uint8_t where[3] = {(uint8_t)(0xB0 | page), 0x00, 0x10}, b[129];
+            b[0] = 0x40;
+            for (int x = 0; x < 128; x++) {
+                uint8_t v = 0;
+                if (x == 0 || x == 127) v = 0xFF;
+                if (page == 0) v |= 0x01;
+                if (page == 7) v |= 0x80;
+                bool eye = d ? (x >= 40 && x < 64) : (x >= 64 && x < 88);
+                if (eye && page >= 2 && page <= 4) v = 0xFF;
+                b[x + 1] = v;
+            }
+            oled_cmds(oled_addr, where, 3);
+            i2c_write_timeout_us(i2c0, oled_addr, b, sizeof b, false, 50000);
+        }
+        uint8_t c = inv ? 0xA7 : 0xA6;
+        oled_cmds(oled_addr, &c, 1);
+        printf("OLED %s eye OK at 0x%02X: a border + one eye, flashing every second\n", d ? "right" : "left", oled_addr);
+    }
 }
 
 // Software I2C scan on GP0/GP1 both ways round, to catch SDA and SCL swapped.
@@ -317,8 +329,8 @@ static void hw_diag(void) {
     printf("  write 0x3C timeout-ver %d, blocking %d; read 0x23 %d  (2 = ok, -1 = no ack, -2 = timeout)\n", r1, r2, r3);
 }
 
-// Light test, v2: the rear BH1750 on I2C0 at 0x23, and two on each wing's software bus: upper at 0x23, lower at 0x5C
-// (its ADDR pin tied to 3V3).
+// Light test, v2: the rear BH1750 on I2C0 at 0x23, and two on each of the four wing buses: upper at 0x23, lower at
+// 0x5C (its ADDR pin tied to 3V3).
 static bool light_stream = false;
 static int light_read(i2c_inst_t *bus, uint8_t addr) {
     uint8_t on = 0x01, cont = 0x10, b[2];
@@ -335,12 +347,11 @@ static int wing_light_read(int w, uint8_t addr) {
     return (int)(((b[0] << 8) | b[1]) / 1.2f);
 }
 static void light_line(void) {
-    const char *names[5] = {"rear (I2C0, 0x23)", "right upper (GP18/19, 0x23)", "right lower (0x5C)",
-                            "left upper (GP16/17, 0x23)", "left lower (0x5C)"};
-    int lux[5] = {light_read(i2c0, 0x23), wing_light_read(0, 0x23), wing_light_read(0, 0x5C), wing_light_read(1, 0x23),
-                  wing_light_read(1, 0x5C)};
+    const char *names[9] = {"rear", "R UI", "R DI", "R UO", "R DO", "L UI", "L DI", "L UO", "L DO"};
+    int lux[9] = {light_read(i2c0, 0x23)};
+    for (int k = 0; k < 8; k++) lux[k + 1] = wing_light_read(k / 2, (k & 1) ? 0x5C : 0x23);
     printf("LIGHT:");
-    for (int k = 0; k < 5; k++) {
+    for (int k = 0; k < 9; k++) {
         if (lux[k] < 0) printf("  %s NOT ANSWERING", names[k]);
         else printf("  %s %5d lux", names[k], lux[k]);
     }
@@ -414,8 +425,7 @@ int main(void) {
     i2c_init(i2c0, 100000); i2c_init(i2c1, 100000);
     uint pins[4] = {PIN_SDA0, PIN_SCL0, PIN_SDA1, PIN_SCL1};
     for (int k = 0; k < 4; k++) { gpio_set_function(pins[k], GPIO_FUNC_I2C); gpio_pull_up(pins[k]); }
-    swi2c_init(&wing_bus[0], PIN_WING_RIGHT_SDA, PIN_WING_RIGHT_SCL, WING_I2C_HZ);
-    swi2c_init(&wing_bus[1], PIN_WING_LEFT_SDA, PIN_WING_LEFT_SCL, WING_I2C_HZ);
+    wing_buses_init();
 
     sleep_ms(1500);
     help();

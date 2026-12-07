@@ -17,29 +17,48 @@ typedef struct {
     float tilt[2]; // rad, each wing's tilt error [0 right, 1 left]: + = the light is above the wing's face, toward
                    // its upper edge, so the wing should turn its cells upward
     bool tilt_ok[2];
+    bool yaw_ok[2]; // that wing gave its own yaw (three or more sensors)
 } sun_t;
 
-// v2: two light sensors at each wing tip, on a printed wedge. Seen in the wing's own frame (its face normal forward,
-// its upper edge up), the upper sensor's normal is tilted `tilt` toward the upper edge about the hinge, the lower one
-// `tilt` the other way, and both are canted `cant` outward toward their own wing tip. For a bulb (cosine response)
-// with room light taken off, per wing (U - D) / (U + D) = tan(tilt error) * tan(tilt), and over both wings
-// (L - R) / (L + R) = tan(yaw error) * tan(cant) / cos(tilt), with L and R each wing's U + D. (Exact while the wings
-// face the light's height; the yaw gain falls as cos(elevation) away from that, which only slows the turn.)
+// v2: four light sensors in a strip at each wing tip, like a 4-quadrant coarse sun sensor. In the wing's own frame
+// (f = its face normal, forward at servo 0; e = toward its upper edge; o = outward, toward its tip) a sensor's normal is
+//     n = cos(cant) * (cos(tilt) f +/- sin(tilt) e) +/- sin(cant) o
+// with + for the upper (resp. outer) sensors and - for the lower (resp. inner) ones. For a bulb (cosine response) with
+// room light taken off, over a wing's four sensors
+//     (U - D) / (U + D) = (Le / Lf) * tan(tilt) = tan(tilt error) * tan(tilt)
+//     (O - I) / (O + I) = (Lo / Lf) * tan(cant) / cos(tilt)
+// where (Lf, Le, Lo) is the light's direction in the wing frame. sun_estimate() does the same thing more generally: a
+// least-squares fit of (Lf, Le, Lo) to whichever of the wing's sensors read (three are enough), so a dropped sensor
+// costs accuracy, not the answer. Each wing's tilt error is atan2(Le, Lf) in its own frame (immune to its servo's
+// offset), and its yaw comes from turning that direction into the body frame with the wing's servo angle. The body's
+// yaw error is the light-weighted average of the wings'.
+//
+// Dropouts: a wing with only one pair left (two sensors) still gets a tilt, from that pair's (U - D) / (U + D)
+// (exact while the light is square to the wing in yaw), but no yaw. With no wing able to give a yaw, the sensors of
+// both wings are fitted together in the body frame. With fewer than three useful sensors anywhere the yaw is a rough
+// light-weighted average of the normals, good for its sign.
 typedef struct {
-    float tilt_tan; // tan(tilt)
-    float yaw_k;    // tan(cant) / cos(tilt)
-    float dark_lux; // under this on every sensor, there is no sun
-    float wing_dark_lux; // a wing's two sensors, room light taken off, must add up to this for its tilt to count
+    float tilt_tan, cant_tan; // tan(tilt), tan(cant)
+    float ct, st, cc, sc;     // cos and sin of tilt and cant
+    float dark_lux;           // under this on every sensor, there is no sun
+    float wing_dark_lux;      // a wing's sensors, room light taken off, must add up to this for its tilt to count
 } sun_geom_t;
 
+// Sensor order on a wing, the same as winglight.h: index = pair * 2 + lower, pair 0 inner, 1 outer
+enum { SUN_UI = 0, SUN_DI = 1, SUN_UO = 2, SUN_DO = 3, SUN_N = 4 };
+
 typedef struct {
-    float upper, lower; // lux
-    bool ok;            // both read
+    float lux[SUN_N]; // gain applied
+    bool ok[SUN_N];   // read, and not saturated
+    float angle;      // rad, where the wing's servo is: + = cells up
 } wing_light_t;
 
 sun_geom_t sun_geometry(float tilt_deg, float cant_deg, float dark_lux, float wing_dark_lux);
 
-// The rear sensor reads room light whenever the bulb is in front, so the dimmest of all five is taken off each. Sun
+// Sensor s's normal on wing w (0 right, 1 left) at servo angle `angle`, in the body frame (x nose, y left, z up)
+void sun_sensor_normal(const sun_geom_t *g, int wing, int s, float angle, float n[3]);
+
+// The rear sensor reads room light whenever the bulb is in front, so the dimmest of all nine is taken off each. Sun
 // behind: the rear sensor reads more than any wing sensor (the error's sign then says which side is brighter).
 sun_t sun_estimate(const wing_light_t *right, const wing_light_t *left, float rear, const sun_geom_t *g);
 

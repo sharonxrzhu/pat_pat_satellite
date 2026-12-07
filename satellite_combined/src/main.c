@@ -35,6 +35,10 @@
 #define RPM_TO_RAD (TWO_PI_F / 60.0f)
 #define RAD_TO_RPM (60.0f / TWO_PI_F)
 #define RAD_TO_DEG (360.0f / TWO_PI_F)
+// The eight wing sensors in the order right UI DI UO DO, left UI DI UO DO (telemetry, log and HEALTH)
+#define W8(a) (a)[0][0], (a)[0][1], (a)[0][2], (a)[0][3], (a)[1][0], (a)[1][1], (a)[1][2], (a)[1][3]
+#define W8L(a) (unsigned long)(a)[0][0], (unsigned long)(a)[0][1], (unsigned long)(a)[0][2], (unsigned long)(a)[0][3], \
+    (unsigned long)(a)[1][0], (unsigned long)(a)[1][1], (unsigned long)(a)[1][2], (unsigned long)(a)[1][3]
 #define DEG_TO_RAD (TWO_PI_F / 360.0f)
 #define TICK_US (1000000 / POINT_HZ)
 #define LOW_BATTERY_TICKS POINT_HZ // one second below the cutoff
@@ -106,34 +110,39 @@ static bool battery_ready(void) {
     return false;
 }
 
-static bool wing_lights_ok(void) {
-    return winglight_wing_ok(WL_RIGHT) && winglight_wing_ok(WL_LEFT);
-}
-
+// v2: pointing works with whatever wing sensors remain, down to three (any three from different corners give the yaw)
 static bool point_ready(void) {
+    int n = winglight_count_ok(WL_RIGHT) + winglight_count_ok(WL_LEFT);
     if (!sensors.gyro_ok) printf("refused: gyro not answering\n");
-    else if (!wing_lights_ok()) printf("refused: a wing light sensor is not answering (`status`, `test light`)\n");
-    else return battery_ready();
+    else if (n < 3) printf("refused: only %d of the 8 wing light sensors answer (`status`, `test light`)\n", n);
+    else {
+        if (n < 8) printf("pointing on %d of the 8 wing light sensors\n", n);
+        return battery_ready();
+    }
     return false;
 }
 
-// One wing's pair as pointing.h wants it: WING_TILT_SIGN_* < 0 means its upper and lower sensors are the other way up
-static wing_light_t wing_reading(int w, float sign) {
-    float u = winglight.lux[w][WL_UPPER], d = winglight.lux[w][WL_LOWER];
-    return sign > 0.0f ? (wing_light_t){u, d, winglight_wing_ok(w)} : (wing_light_t){d, u, winglight_wing_ok(w)};
+// One wing's strip as pointing.h wants it, from the sensors on the buses of wing `bus_wing`, on the servo of wing
+// `servo_wing`. WING_TILT_SIGN_* < 0: that strip's upper and lower sensors are the other way up; WING_INNER_SIGN < 0:
+// the inner and outer plugs are swapped. A saturated sensor (65535) counts as not reading.
+static wing_light_t wing_reading(int bus_wing, int servo_wing, float tilt_sign) {
+    wing_light_t r;
+    for (int i = 0; i < WL_N; i++) {
+        int s = i ^ (tilt_sign < 0.0f ? 1 : 0) ^ (WING_INNER_SIGN < 0.0f ? 2 : 0);
+        r.lux[i] = winglight.lux[bus_wing][s] * winglight.gain[bus_wing][s];
+        r.ok[i] = winglight.ok[bus_wing][s] && winglight.raw[bus_wing][s] < 65535;
+    }
+    r.angle = (servo_wing == WL_RIGHT ? wing_right.angle_deg : wing_left.angle_deg) / RAD_TO_DEG;
+    return r;
 }
 
-// SUN_SIGN < 0 means the wings are the other way round: swap them in, and swap their tilts back out
+// SUN_SIGN < 0 means the strips are on the other wings' buses (the left wing's strip on the "right" buses): each wing's
+// readings then come from the other buses, with its own servo angle. sun_now.tilt[k] always belongs to servo k.
 static void read_sun(void) {
-    wing_light_t r = wing_reading(WL_RIGHT, WING_TILT_SIGN_RIGHT), l = wing_reading(WL_LEFT, WING_TILT_SIGN_LEFT);
     bool swap = SUN_SIGN < 0.0f;
-    sun_now = sun_estimate(swap ? &l : &r, swap ? &r : &l, sensors.lux_rear, &sun_geom);
-    if (swap) {
-        float t = sun_now.tilt[0];
-        bool ok = sun_now.tilt_ok[0];
-        sun_now.tilt[0] = sun_now.tilt[1], sun_now.tilt_ok[0] = sun_now.tilt_ok[1];
-        sun_now.tilt[1] = t, sun_now.tilt_ok[1] = ok;
-    }
+    wing_light_t r = wing_reading(swap ? WL_LEFT : WL_RIGHT, WL_RIGHT, WING_TILT_SIGN_RIGHT);
+    wing_light_t l = wing_reading(swap ? WL_RIGHT : WL_LEFT, WL_LEFT, WING_TILT_SIGN_LEFT);
+    sun_now = sun_estimate(&r, &l, sensors.lux_rear, &sun_geom);
 }
 
 static void stop(void) {
@@ -152,7 +161,8 @@ static bool start_wings(void) {
     wing_t *w[2] = {&wing_right, &wing_left};
     bool any = false;
     for (int k = 0; k < 2; k++) {
-        bool sensed = winglight.seen[k][WL_UPPER] && winglight.seen[k][WL_LOWER];
+        bool sensed = (winglight.seen[k][WL_UI] && winglight.seen[k][WL_DI]) ||
+                      (winglight.seen[k][WL_UO] && winglight.seen[k][WL_DO]); // a whole pair has answered
         if (sensed) wing_start_sensed(w[k]);
         else if (sensors.solar_on) wing_start(w[k]);
         else continue;
@@ -180,13 +190,21 @@ static void print_status(void) {
            state_names[motor.state], motor_fault_name(motor.fault));
     printf("sun error %.1f deg, gyro %.3f rad/s, wheel %.0f rpm (asked %.0f)\n", point.sun.error * RAD_TO_DEG,
            sensors.gyro * GYRO_SIGN, motor.speed * WHEEL_SIGN * RAD_TO_RPM, motor.target * WHEEL_SIGN * RAD_TO_RPM);
-    printf("wing light (lux, upper/lower): right %.0f/%.0f%s, left %.0f/%.0f%s; rear %.0f%s\n",
-           winglight.lux[WL_RIGHT][WL_UPPER], winglight.lux[WL_RIGHT][WL_LOWER], winglight_wing_ok(WL_RIGHT) ? "" : " (NOT READING)",
-           winglight.lux[WL_LEFT][WL_UPPER], winglight.lux[WL_LEFT][WL_LOWER], winglight_wing_ok(WL_LEFT) ? "" : " (NOT READING)",
-           sensors.lux_rear, sensors.rear_ok ? "" : " (NOT READING)");
+    for (int w = 0; w < 2; w++) {
+        printf("wing light %s (lux, -- = not reading):", w ? "left " : "right");
+        static const char *names[WL_N] = {"UI", "DI", "UO", "DO"};
+        for (int i = 0; i < WL_N; i++) {
+            if (winglight.ok[w][i]) printf(" %s %.0f", names[i], winglight.lux[w][i]);
+            else printf(" %s --", names[i]);
+        }
+        printf("%s\n", winglight_wing_ok(w) ? "" : "  (NO WHOLE PAIR: this wing tracks on power)");
+    }
+    printf("rear light %.0f lux%s\n", sensors.lux_rear, sensors.rear_ok ? "" : " (NOT READING)");
     static const char *views[] = {"none (dark)", "behind", "ahead"};
-    printf("sun %s: yaw error %.1f deg (+ = turn anticlockwise); wing tilt error right %.1f%s, left %.1f%s deg (+ = cells up)\n",
-           views[sun_now.view], sun_now.error * RAD_TO_DEG, sun_now.tilt[0] * RAD_TO_DEG, sun_now.tilt_ok[0] ? "" : " (not used)",
+    printf("sun %s: yaw error %.1f deg (+ = turn anticlockwise; from the %s); wing tilt error right %.1f%s, left %.1f%s deg "
+           "(+ = cells up)\n", views[sun_now.view], sun_now.error * RAD_TO_DEG,
+           sun_now.yaw_ok[0] && sun_now.yaw_ok[1] ? "both wings" : sun_now.yaw_ok[0] ? "right wing"
+           : sun_now.yaw_ok[1] ? "left wing" : "wings' pairs together", sun_now.tilt[0] * RAD_TO_DEG, sun_now.tilt_ok[0] ? "" : " (not used)",
            sun_now.tilt[1] * RAD_TO_DEG, sun_now.tilt_ok[1] ? "" : " (not used)");
     printf("oled: %s, %lu writes failed\n", sensors.oled_ok ? "answered" : "not answering", (unsigned long)sensors.oled_errors);
     printf("i2c0 %lu Hz%s, i2c1 %lu Hz%s, last reset: %s\n", (unsigned long)i2c0_baud,
@@ -233,9 +251,9 @@ static void print_status(void) {
     link_print_status();
     ota_print_status();
     remote_link_print_status(); // [combined]
-    printf("seen: gyro %d rear %d wing right %d/%d left %d/%d adc %d oled %d body %d\n", sensors.gyro_ok, sensors.rear_ok,
-           winglight.ok[WL_RIGHT][WL_UPPER], winglight.ok[WL_RIGHT][WL_LOWER], winglight.ok[WL_LEFT][WL_UPPER],
-           winglight.ok[WL_LEFT][WL_LOWER], sensors.adc_ok, sensors.oled_ok, sensors.body_ok);
+    printf("seen: gyro %d rear %d wing sensors right %d/4 left %d/4 adc %d oled %d body %d\n", sensors.gyro_ok,
+           sensors.rear_ok, winglight_count_ok(WL_RIGHT), winglight_count_ok(WL_LEFT), sensors.adc_ok, sensors.oled_ok,
+           sensors.body_ok);
 }
 
 // Named numbers the `set` command can change without a rebuild. Lost at power-off.
@@ -336,7 +354,7 @@ static void run_command(char *line) {
         motor.clear_fault = true;
     } else if (!strcmp(word, "log")) {
         logging = arg && !strcmp(arg, "on");
-        if (logging) printf("ms,mode,sun_deg,gyro,wheel_rpm,cmd_rpm,ru,rd,lu,ld,rear,tilt_r,tilt_l,wr_uw,wl_uw,wr_deg,wl_deg,vbat,body_deg\n");
+        if (logging) printf("ms,mode,sun_deg,gyro,wheel_rpm,cmd_rpm,rui,rdi,ruo,rdo,lui,ldi,luo,ldo,rear,tilt_r,tilt_l,wr_uw,wl_uw,wr_deg,wl_deg,vbat,body_deg\n");
     } else if (!strcmp(word, "calgyro")) {
         if (mode != MODE_IDLE) {
             printf("refused: stop first, this takes a second and keep it still\n"); // the motor would trip
@@ -557,11 +575,12 @@ static void control_step(void) {
     // [combined] the remote's turns steer on the gyro too
     static int gyro_bad, light_bad;
     gyro_bad = sensors.gyro_ok ? 0 : gyro_bad + 1;
-    light_bad = wing_lights_ok() ? 0 : light_bad + 1;
+    // v2: dropped sensors just drop out of the estimate; stop only when fewer than three remain
+    light_bad = winglight_count_ok(WL_RIGHT) + winglight_count_ok(WL_LEFT) >= 3 ? 0 : light_bad + 1;
     if (((mode == MODE_POINT || mode == MODE_TURN) && gyro_bad > POINT_HZ / 5) ||
         (mode == MODE_POINT && light_bad > POINT_HZ / 5)) {
         stop();
-        printf("%s stopped answering, motor off\n", gyro_bad ? "gyro" : "a wing light sensor");
+        printf("%s stopped answering, motor off\n", gyro_bad ? "gyro" : "the wing light sensors");
     }
 
     // Core 1 runs the motor; if it has died the PWM keeps its last duties with the driver on. Cut the driver
@@ -644,7 +663,7 @@ static rl_mode_t face_mode(void) { // what the face shows while the remote is of
 static void remote_step(uint32_t ms) {
     float lux = sensors.lux_rear;
     for (int w = 0; w < 2; w++)
-        for (int k = 0; k < 2; k++) lux = fmaxf(lux, winglight.lux[w][k]);
+        for (int k = 0; k < WL_N; k++) lux = fmaxf(lux, winglight.lux[w][k]);
     uint8_t sun = 0;
     if (mode == MODE_POINT) {
         if (point.state == POINT_SEARCH) sun = point.sun.view == SUN_NONE ? 4 : 1;
@@ -781,12 +800,20 @@ static void screen_line(void) {
 }
 
 static void log_line(uint32_t ms) {
-    printf("%lu,%d,%.2f,%.4f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.2f,%.1f\n", (unsigned long)ms, mode,
+    printf("%lu,%d,%.2f,%.4f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.2f,%.1f\n", (unsigned long)ms, mode,
            sun_now.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN, motor.speed * WHEEL_SIGN * RAD_TO_RPM,
-           motor.target * WHEEL_SIGN * RAD_TO_RPM, winglight.lux[0][0], winglight.lux[0][1], winglight.lux[1][0],
-           winglight.lux[1][1], sensors.lux_rear, sun_now.tilt[0] * RAD_TO_DEG, sun_now.tilt[1] * RAD_TO_DEG, sensors.wing_right_uw,
+           motor.target * WHEEL_SIGN * RAD_TO_RPM, W8(winglight.lux), sensors.lux_rear, sun_now.tilt[0] * RAD_TO_DEG, sun_now.tilt[1] * RAD_TO_DEG, sensors.wing_right_uw,
            sensors.wing_left_uw, wing_right.angle_deg, wing_left.angle_deg, battery_volts(),
            sensors.body_angle * RAD_TO_DEG);
+}
+
+// A wing's sensors that read, averaged (0 when none do)
+static float wing_mean_lux(int w) {
+    float sum = 0.0f;
+    int n = 0;
+    for (int i = 0; i < WL_N; i++)
+        if (winglight.ok[w][i]) sum += winglight.lux[w][i], n++;
+    return n ? sum / (float)n : 0.0f;
 }
 
 // One line of JSON for the ground station: "TEL {...}"
@@ -795,7 +822,8 @@ static void tele_line(uint32_t ms) {
     if (VBAT_SENSE) snprintf(vbat_json, sizeof vbat_json, "%.2f", battery_volts());
     printf("TEL {\"t\":%lu,\"mode\":\"%s\",\"point\":\"%s\",\"motor\":\"%s\",\"fault\":\"%s\","
            "\"sun\":%.2f,\"gyro\":%.4f,\"wheel\":%.0f,\"cmd\":%.0f,\"volts\":%.2f,"
-           "\"lux\":[%.0f,%.0f,%.0f],\"wlux\":[%.0f,%.0f,%.0f,%.0f],\"tilt\":[%.1f,%.1f],\"tilt_ok\":[%d,%d],\"view\":%d,\"wing_uw\":[%.1f,%.1f],\"wing_mv\":[%.2f,%.2f],\"wing_deg\":[%.1f,%.1f],"
+           "\"lux\":[%.0f,%.0f,%.0f],\"wlux\":[%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f],\"tilt\":[%.1f,%.1f],\"tilt_ok\":[%d,%d],"
+           "\"yaw_ok\":[%d,%d],\"view\":%d,\"wing_uw\":[%.1f,%.1f],\"wing_mv\":[%.2f,%.2f],\"wing_deg\":[%.1f,%.1f],"
            "\"wing_state\":[\"%s\",\"%s\"],\"vbat\":%s,\"body\":%.1f,\"body_cal\":%d,\"body_g\":%.2f,"
            "\"body_sat\":%d,\"calbody\":%d,\"low_battery\":%d,"
            "\"seen\":{\"gyro\":%d,\"rear\":%d,\"left\":%d,\"right\":%d,\"adc\":%d,\"oled\":%d,\"body\":%d},"
@@ -806,9 +834,9 @@ static void tele_line(uint32_t ms) {
            (unsigned long)ms, mode_names[mode], point_names[point.state], state_names[motor.state],
            motor_fault_name(motor.fault), point.sun.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN,
            motor.speed * WHEEL_SIGN * RAD_TO_RPM, motor.target * WHEEL_SIGN * RAD_TO_RPM, motor.volts,
-           (winglight.lux[1][0] + winglight.lux[1][1]) / 2, (winglight.lux[0][0] + winglight.lux[0][1]) / 2, sensors.lux_rear,
-           winglight.lux[0][0], winglight.lux[0][1], winglight.lux[1][0], winglight.lux[1][1], sun_now.tilt[0] * RAD_TO_DEG,
-           sun_now.tilt[1] * RAD_TO_DEG, sun_now.tilt_ok[0], sun_now.tilt_ok[1], sun_now.view, sensors.wing_right_uw, sensors.wing_left_uw, sensors.wing_right_mv, sensors.wing_left_mv,
+           wing_mean_lux(WL_LEFT), wing_mean_lux(WL_RIGHT), sensors.lux_rear, W8(winglight.lux), sun_now.tilt[0] * RAD_TO_DEG,
+           sun_now.tilt[1] * RAD_TO_DEG, sun_now.tilt_ok[0], sun_now.tilt_ok[1], sun_now.yaw_ok[0], sun_now.yaw_ok[1],
+           sun_now.view, sensors.wing_right_uw, sensors.wing_left_uw, sensors.wing_right_mv, sensors.wing_left_mv,
            wing_right.angle_deg, wing_left.angle_deg, servos_live[0] ? wing_names[wing_right.state] : "limp",
            servos_live[1] ? wing_names[wing_left.state] : "limp", vbat_json, sensors.body_angle * RAD_TO_DEG,
            sensors.body_cal, sensors.body_gauss, sensors.body_saturated, sensors_body_cal_running(), low_battery, sensors.gyro_ok, sensors.rear_ok, winglight_wing_ok(WL_LEFT), winglight_wing_ok(WL_RIGHT), sensors.adc_ok,
@@ -832,17 +860,16 @@ static const char *read_reset_reason(void) {
     return "other";
 }
 
-// The four wing sensors in the order right upper, right lower, left upper, left lower
-#define W4(a) (a)[0][0], (a)[0][1], (a)[1][0], (a)[1][1]
-#define W4L(a) (unsigned long)(a)[0][0], (unsigned long)(a)[0][1], (unsigned long)(a)[1][0], (unsigned long)(a)[1][1]
 
 // Once a second with telemetry on: "HEALTH {...}", everything the ground station's Health page judges each part by
 static void health_line(uint32_t ms) {
     printf("HEALTH {\"up\":%lu,\"reset\":\"%s\",\"i2c_hz\":[%lu,%lu],\"i2c_clear\":[%d,%d],"
            "\"gyro\":{\"ok\":%d,\"raw\":%d,\"same\":%lu,\"err\":%lu,\"reinit\":%lu,\"bias\":%.3f},"
            "\"rear\":{\"ok\":%d,\"raw\":%u,\"err\":%lu},"
-           "\"wing_light\":{\"ok\":[%d,%d,%d,%d],\"seen\":[%d,%d,%d,%d],\"raw\":[%u,%u,%u,%u],\"err\":[%lu,%lu,%lu,%lu],"
-           "\"reinit\":[%lu,%lu,%lu,%lu],\"bus_clear\":[%d,%d]},"
+           "\"wing_light\":{\"ok\":[%d,%d,%d,%d,%d,%d,%d,%d],\"seen\":[%d,%d,%d,%d,%d,%d,%d,%d],"
+           "\"raw\":[%u,%u,%u,%u,%u,%u,%u,%u],\"err\":[%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu],"
+           "\"reinit\":[%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu],\"gain\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],"
+           "\"bus_clear\":[%d,%d,%d,%d]},"
            "\"enc\":{\"jit\":%d,\"raw\":%u,\"err\":%lu,\"status\":%u,\"agc\":%u,\"mag\":%u,\"pp\":%d,\"pp_want\":%d},"
            "\"drv\":{\"nft\":%d,\"en\":%d,\"fault_rpm\":%.0f},\"core1\":{\"ticks\":%lu,\"worst\":%lu,\"late\":%lu},"
            "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oled_err\":%lu,\"touch\":%d,\"pats\":%lu,"
@@ -854,8 +881,9 @@ static void health_line(uint32_t ms) {
            sensors.i2c0_clear, motor.i2c1_clear, sensors.gyro_ok, sensors.gyro_raw, (unsigned long)sensors.gyro_same,
            (unsigned long)sensors.gyro_errors, (unsigned long)sensors.gyro_reinits, sensors.gyro_bias * RAD_TO_DEG, sensors.rear_ok, sensors.rear_raw,
            (unsigned long)sensors.rear_errors,
-           W4(winglight.ok), W4(winglight.seen), W4(winglight.raw), W4L(winglight.errors), W4L(winglight.reinits),
-           winglight.bus_clear[0], winglight.bus_clear[1],
+           W8(winglight.ok), W8(winglight.seen), W8(winglight.raw), W8L(winglight.errors), W8L(winglight.reinits),
+           W8(winglight.gain), winglight.bus_clear[0][0], winglight.bus_clear[0][1], winglight.bus_clear[1][0],
+           winglight.bus_clear[1][1],
            motor.enc_jitter, motor.enc_raw, (unsigned long)motor.enc_errors, motor.enc_status, motor.enc_agc, motor.enc_magnitude,
            motor.pole_pairs_seen, POLE_PAIRS, gpio_get(PIN_NFT), gpio_get_out_level(PIN_EN),
            motor.fault_speed * WHEEL_SIGN * RAD_TO_RPM, (unsigned long)motor.ticks, (unsigned long)motor.worst_tick_us,
@@ -880,7 +908,7 @@ int main(void) {
 
     sensors_init();
     calib_boot();     // v2: the calibration saved in flash by `cal`, before anything reads the gyro
-    winglight_init(); // v2: the four wing light sensors, GP16-19
+    winglight_init(); // v2: the eight wing light sensors, GP16-22 and GP7
     motor_start();
     servos_init(); // after the motor, so its own PWM slices are already set up
     link_init();   // Wi-Fi: joins or makes the network in the background
@@ -921,7 +949,7 @@ int main(void) {
         .wheel_limit = WHEEL_LIMIT_RPM * RPM_TO_RAD,
     };
     pointing_init(&point, &cfg);
-    sun_geom = sun_geometry(WING_SENSOR_TILT_DEG, WING_SENSOR_CANT_DEG, DARK_LUX, WING_SENSOR_DARK_LUX);
+    sun_geom = sun_geometry(HEAD_TILT_DEG, HEAD_CANT_DEG, DARK_LUX, WING_SENSOR_DARK_LUX);
 
     eyes_draw(frame, MOOD_IDLE, 0.0f, to_ms_since_boot(get_absolute_time()));
     for (int page = 0; page < 8; page++) oled_send_page(frame, page);

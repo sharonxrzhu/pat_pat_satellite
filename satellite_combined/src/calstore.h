@@ -17,6 +17,7 @@ enum {
     CAL_HAVE_GYRO_SCALE = 1u << 2,
     CAL_HAVE_WHEEL_SIGN = 1u << 3,
     CAL_HAVE_BODY = 1u << 4, // the bottom compass's fit (the nine BODYCAL numbers)
+    CAL_HAVE_WING_GAIN = 1u << 5, // the eight wing light sensors' equalising gains
 };
 
 typedef struct {
@@ -24,6 +25,7 @@ typedef struct {
     float gyro_bias;               // rad/s, raw (before sign and scale)
     float gyro_sign, gyro_scale, wheel_sign;
     float body[9];
+    float wing_gain[2][4];         // [wing][UI, DI, UO, DO], as winglight.h
     uint32_t crc;                  // over everything before it
 } calrec_t;
 
