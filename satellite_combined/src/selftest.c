@@ -61,7 +61,7 @@ static void test_i2c(void) {
         uint8_t addr;
         const char *name;
     } want[] = {{ADDR_MPU, "MPU-6050"}, {ADDR_BH_REAR, "rear BH1750 (J6)"},
-                {ADDR_OLED, "OLED (J5)"}};
+                {ADDR_OLED_LEFT, "left eye OLED"}, {ADDR_OLED_RIGHT, "right eye OLED (address moved to 0x3D)"}};
     for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
         char name[24];
         snprintf(name, sizeof name, "i2c0.%02x", want[i].addr);
@@ -269,19 +269,31 @@ static void test_encoders(void) {
         result("enc.body", "PASS", "%s sees %.2f gauss (steady to %.2f)%s", sensors.body_chip, hi, hi - lo, at);
 }
 
+// v2: the two eye screens, left at 0x3C and right at 0x3D. Each is set up again (so a screen plugged in late shows up),
+// goes all white, then a fine checkerboard; then the main loop redraws the eyes from scratch.
 static void test_oled(void) {
-    if (!sensors.oled_ok) {
-        result("oled", "FAIL", "OLED (J5) did not answer at start-up");
-        return;
+    static const char *names[2] = {"oled.left", "oled.right"};
+    static const uint8_t addr[2] = {ADDR_OLED_LEFT, ADDR_OLED_RIGHT};
+    bool up[2];
+    for (int k = 0; k < 2; k++) up[k] = oled_init(k);
+    static uint8_t page[128];
+    for (int round = 0; round < 2; round++) {
+        for (int p = 0; p < 8; p++) {
+            for (int i = 0; i < 128; i++) page[i] = round == 0 ? 0xFF : (i % 2 ? 0xAA : 0x55);
+            for (int k = 0; k < 2; k++)
+                if (up[k]) oled_send(k, p, 0, page, 128);
+        }
+        wait_ms(700);
     }
-    static uint8_t frame[EYES_FRAME_BYTES];
-    memset(frame, 0xFF, sizeof frame);
-    for (int p = 0; p < 8; p++) oled_send_page(frame, p);
-    wait_ms(700);
-    for (int i = 0; i < EYES_FRAME_BYTES; i++) frame[i] = (i / 8) % 2 ? 0x0F : 0xF0;
-    for (int p = 0; p < 8; p++) oled_send_page(frame, p);
-    wait_ms(700);
-    result("oled", "LOOK", "the screen should have gone all white, then a fine checkerboard");
+    sensors.oled_redraw = true;
+    for (int k = 0; k < 2; k++) {
+        if (up[k])
+            result(names[k], "LOOK", "%s eye's screen (0x%02X) should have gone all white, then a fine checkerboard",
+                   k ? "right" : "left", addr[k]);
+        else
+            result(names[k], "FAIL", "%s eye's screen not answering at 0x%02X%s", k ? "right" : "left", addr[k],
+                   k ? ": is its address resistor moved to 0x3D?" : ": check its 4 wires and 3V3");
+    }
 }
 
 static void test_led(void) {

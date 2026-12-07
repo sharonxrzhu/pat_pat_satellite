@@ -1,4 +1,5 @@
 #include "sensors.h"
+#include "screens.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -95,14 +96,16 @@ static bool read16(uint8_t addr, uint8_t reg, int16_t *out) {
 
 // --- OLED -------------------------------------------------------------------------------------------
 
-static bool oled_commands(const uint8_t *cmds, int n) {
+static const uint8_t oled_addr[2] = {ADDR_OLED_LEFT, ADDR_OLED_RIGHT};
+
+static bool oled_commands(int screen, const uint8_t *cmds, int n) {
     uint8_t b[32];
     b[0] = 0x00; // what follows is commands
     memcpy(b + 1, cmds, (size_t)n);
-    return write_bytes(ADDR_OLED, b, n + 1);
+    return write_bytes(oled_addr[screen], b, n + 1);
 }
 
-static bool oled_init(void) {
+bool oled_init(int screen) {
     static const uint8_t setup[] = {
         0xAE,       // display off
         0xD5, 0x80, // clock
@@ -119,19 +122,21 @@ static bool oled_init(void) {
         0xA4, 0xA6, // show the RAM, not inverted
         0xAF,       // display on
     };
-    return oled_commands(setup, sizeof setup);
+    sensors.oled_each[screen] = oled_commands(screen, setup, sizeof setup);
+    sensors.oled_ok = sensors.oled_each[0] && sensors.oled_each[1];
+    sensors.oled_redraw = true;
+    return sensors.oled_each[screen];
 }
 
-int oled_send_page(const uint8_t *frame, int page) {
-    if (sensors.oled_ok) {
-        uint8_t where[3] = {(uint8_t)(0xB0 | page), 0x00, 0x10}; // this page, column 0
-        uint8_t b[129];
-        b[0] = 0x40; // what follows is pixels
-        memcpy(b + 1, frame + page * 128, 128);
-        if (!oled_commands(where, 3)) sensors.oled_errors++;
-        if (!write_bytes(ADDR_OLED, b, sizeof b)) sensors.oled_errors++;
-    }
-    return (page + 1) % 8;
+bool oled_send(int screen, int page, int col, const uint8_t *data, int n) {
+    if (!sensors.oled_each[screen]) return true; // not there: nothing to send it to
+    uint8_t where[3] = {(uint8_t)(0xB0 | page), (uint8_t)(col & 0x0F), (uint8_t)(0x10 | (col >> 4))};
+    uint8_t b[129];
+    b[0] = 0x40; // what follows is pixels
+    memcpy(b + 1, data, (size_t)n);
+    bool ok = oled_commands(screen, where, 3) && write_bytes(oled_addr[screen], b, n + 1);
+    if (!ok) sensors.oled_errors++;
+    return ok;
 }
 
 // --- Sensors ----------------------------------------------------------------------------------------
@@ -506,5 +511,6 @@ void sensors_init(void) {
     sensors_solar(SOLAR_SENSE);
     sensors.adc_ok = true; // inside the Pico: nothing to answer or not
     sensors.wing_right_range = sensors.wing_left_range = ADC_FULL_SCALE_V;
-    sensors.oled_ok = oled_init();
+    oled_init(SCREEN_LEFT);
+    oled_init(SCREEN_RIGHT);
 }

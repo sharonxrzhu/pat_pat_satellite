@@ -4,17 +4,19 @@
 //
 // Writes one picture: each mood settled (row by row, four to a row), then the easing from idle to happy, a blink and
 // a search sweep, one frame every 80 ms as on the satellite, then the virtual battery gauge over the face: 100 %, 47 %
-// charging (two frames), 5 %. Each tile is the 128 x 64 screen with a 4 px border.
+// charging (two frames), 5 %. Last row (v2): the two eye screens side by side, left then right, looking ahead with the
+// gauge on the right eye, and glancing right. Each tile is the 128 x 64 screen with a 4 px border.
 #include <stdio.h>
 #include <string.h>
 
 #include "../src/eyes.h"
 #include "../src/hud.h"
+#include "../src/screens.h"
 
 #define TW 132 // tile: screen plus border
 #define TH 68
 #define COLS 4
-#define ROWS 6
+#define ROWS 7
 
 static unsigned char sheet[ROWS * TH][COLS * TW];
 
@@ -77,6 +79,18 @@ int main(int argc, char **argv) {
     settled(f, MOOD_TIRED, 0.0f);
     hud_battery(f, 5.0f, false, 0);
     put(tile++, f);
+
+    // Row 7: the v2 split onto two screens
+    static uint8_t l[SCREEN_BYTES], r[SCREEN_BYTES];
+    settled(f, MOOD_HAPPY, 0.0f);
+    screens_split(f, l, r);
+    hud_battery(r, 47.0f, false, 0);
+    put(tile++, l);
+    put(tile++, r);
+    settled(f, MOOD_TURN, 0.8f);
+    screens_split(f, l, r);
+    put(tile++, l);
+    put(tile++, r);
 
     FILE *o = fopen(argv[1], "wb");
     if (!o) return 1;

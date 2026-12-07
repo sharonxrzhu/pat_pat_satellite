@@ -71,7 +71,6 @@
 // right one is moved to 0x3D with the address resistor on its back. Swap these two if the eyes come out crossed.
 #define ADDR_OLED_LEFT 0x3C
 #define ADDR_OLED_RIGHT 0x3D
-#define ADDR_OLED ADDR_OLED_LEFT // until the second screen is drawn: one screen, the left eye
 #define ADDR_AS5600 0x36      // wheel encoder, on I2C1
 // Bottom compass, a GY-271 on I2C0 in place of the lost bottom AS5600 (2026-12-07). GY-271 boards carry one of
 // three chips; the firmware uses whichever answers.

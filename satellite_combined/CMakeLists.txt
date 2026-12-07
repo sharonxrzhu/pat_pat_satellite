@@ -25,6 +25,7 @@ add_executable(satellite
     src/ota.c
     src/swi2c.c
     src/winglight.c
+    src/screens.c
     src/vbatt.c
     src/hud.c
     src/ident.c

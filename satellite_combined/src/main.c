@@ -25,6 +25,7 @@
 #include "calib.h"
 #include "hud.h"
 #include "vbatt.h"
+#include "screens.h"
 #include "winglight.h"
 #include "wings.h"
 // [combined] Ashee's remote receiver and Xinrong's face (satellite_combined/ours/)
@@ -55,7 +56,9 @@ static run_mode_t mode = MODE_IDLE;
 static float manual_target = 0.0f; // rad/s
 static bool logging = false;
 static int tele_period_ms = 0; // 0: off. Otherwise a TEL line this often, for the ground station
-static uint8_t frame[EYES_FRAME_BYTES];
+static uint8_t frame[EYES_FRAME_BYTES]; // the face, both eyes, as eyes.c and face.c draw it
+static uint8_t screen[2][SCREEN_BYTES];  // v2: what each eye's screen should show (screens.h), then the gauge on top
+static screens_tx_t screens_tx;
 static mood_t current_mood = MOOD_IDLE; // what the eyes show now, for the telemetry
 static int mood_override = -1;  // `mood happy` holds one mood for a look; -1 picks it from what the satellite does
 static int screen_period_ms = 0; // `screen on`: send each frame to the ground station this often (0: off)
@@ -206,7 +209,9 @@ static void print_status(void) {
            sun_now.yaw_ok[0] && sun_now.yaw_ok[1] ? "both wings" : sun_now.yaw_ok[0] ? "right wing"
            : sun_now.yaw_ok[1] ? "left wing" : "wings' pairs together", sun_now.tilt[0] * RAD_TO_DEG, sun_now.tilt_ok[0] ? "" : " (not used)",
            sun_now.tilt[1] * RAD_TO_DEG, sun_now.tilt_ok[1] ? "" : " (not used)");
-    printf("oled: %s, %lu writes failed\n", sensors.oled_ok ? "answered" : "not answering", (unsigned long)sensors.oled_errors);
+    printf("eye screens: left (0x%02X) %s, right (0x%02X) %s; %lu writes failed\n", ADDR_OLED_LEFT,
+           sensors.oled_each[0] ? "answered" : "NOT ANSWERING", ADDR_OLED_RIGHT,
+           sensors.oled_each[1] ? "answered" : "NOT ANSWERING", (unsigned long)sensors.oled_errors);
     printf("i2c0 %lu Hz%s, i2c1 %lu Hz%s, last reset: %s\n", (unsigned long)i2c0_baud,
            sensors.i2c0_clear ? "" : " (was stuck low at start)", (unsigned long)motor.i2c1_baud,
            motor.i2c1_clear ? "" : " (was stuck low at start)", reset_reason);
@@ -781,22 +786,33 @@ static mood_t choose_mood(uint32_t ms) {
     return MOOD_TURN;
 }
 
-// "EYES <base64 of the 1024-byte frame>": the ground station draws exactly what the OLED shows
+// "EYES <base64 of 2048 bytes: the left screen's frame, then the right one's>": the ground station draws exactly what
+// the two eye screens show
 static void screen_line(void) {
     static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    static char out[(EYES_FRAME_BYTES + 2) / 3 * 4 + 1];
+    static char out[(2 * SCREEN_BYTES + 2) / 3 * 4 + 1];
+    const uint8_t *bytes = &screen[0][0]; // the two frames are one after the other
+    const int total = 2 * SCREEN_BYTES;
     int n = 0;
-    for (int i = 0; i < EYES_FRAME_BYTES; i += 3) {
-        uint32_t v = (uint32_t)frame[i] << 16;
-        if (i + 1 < EYES_FRAME_BYTES) v |= (uint32_t)frame[i + 1] << 8;
-        if (i + 2 < EYES_FRAME_BYTES) v |= frame[i + 2];
+    for (int i = 0; i < total; i += 3) {
+        uint32_t v = (uint32_t)bytes[i] << 16;
+        if (i + 1 < total) v |= (uint32_t)bytes[i + 1] << 8;
+        if (i + 2 < total) v |= bytes[i + 2];
         out[n++] = digits[(v >> 18) & 63];
         out[n++] = digits[(v >> 12) & 63];
-        out[n++] = i + 1 < EYES_FRAME_BYTES ? digits[(v >> 6) & 63] : '=';
-        out[n++] = i + 2 < EYES_FRAME_BYTES ? digits[v & 63] : '=';
+        out[n++] = i + 1 < total ? digits[(v >> 6) & 63] : '=';
+        out[n++] = i + 2 < total ? digits[v & 63] : '=';
     }
     out[n] = 0;
     printf("EYES %s\n", out);
+}
+
+// The face split onto the two screens, the battery gauge in the right one's top corner, CAL NEEDED blinking at the
+// top of the left one
+static void compose_screens(uint32_t ms) {
+    screens_split(frame, screen[SCREEN_LEFT], screen[SCREEN_RIGHT]);
+    if (hud_on) hud_battery(screen[SCREEN_RIGHT], vbatt_pct(&vbatt), vbatt_charging(&vbatt), ms);
+    if (cal_state.needed && (ms / 700) % 2) hud_text(screen[SCREEN_LEFT], 1, 1, "CAL NEEDED"); // blinks until `cal`
 }
 
 static void log_line(uint32_t ms) {
@@ -872,7 +888,7 @@ static void health_line(uint32_t ms) {
            "\"bus_clear\":[%d,%d,%d,%d]},"
            "\"enc\":{\"jit\":%d,\"raw\":%u,\"err\":%lu,\"status\":%u,\"agc\":%u,\"mag\":%u,\"pp\":%d,\"pp_want\":%d},"
            "\"drv\":{\"nft\":%d,\"en\":%d,\"fault_rpm\":%.0f},\"core1\":{\"ticks\":%lu,\"worst\":%lu,\"late\":%lu},"
-           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oled_err\":%lu,\"touch\":%d,\"pats\":%lu,"
+           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oleds\":[%d,%d],\"oled_err\":%lu,\"touch\":%d,\"pats\":%lu,"
            "\"wifi\":{\"mode\":\"%s\",\"rssi\":%d,\"client\":%d,\"dropped\":%lu},\"ble\":%d,\"ota\":%d,"
            "\"cal\":{\"saved\":%d,\"needed\":%d,\"have\":%lu,\"last\":\"%s\",\"gyro_sign\":%.0f,\"gyro_scale\":%.4f,"
            "\"wheel_sign\":%.0f,\"defaults\":[%.0f,%.4f,%.0f],\"j_body\":%.3g,\"drag_mnm\":%.2f},"
@@ -888,7 +904,8 @@ static void health_line(uint32_t ms) {
            motor.pole_pairs_seen, POLE_PAIRS, gpio_get(PIN_NFT), gpio_get_out_level(PIN_EN),
            motor.fault_speed * WHEEL_SIGN * RAD_TO_RPM, (unsigned long)motor.ticks, (unsigned long)motor.worst_tick_us,
            (unsigned long)motor.overruns, servos_live[0], servos_live[1], sensors.wing_right_clipped,
-           sensors.wing_left_clipped, sensors.oled_ok, (unsigned long)sensors.oled_errors, gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
+           sensors.wing_left_clipped, sensors.oled_ok, sensors.oled_each[0], sensors.oled_each[1],
+           (unsigned long)sensors.oled_errors, gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
            link_rssi(), link_client(), link_dropped(), ble_connected(), ota_busy(), cal_state.saved, cal_state.needed,
            (unsigned long)cal_state.have, cal_state.last, GYRO_SIGN, GYRO_SCALE, WHEEL_SIGN, GYRO_SIGN_DEFAULT,
            GYRO_SCALE_DEFAULT, WHEEL_SIGN_DEFAULT, cal_state.j_body, cal_state.drag_nm * 1e3f, BODY_COMPASS,
@@ -952,7 +969,12 @@ int main(void) {
     sun_geom = sun_geometry(HEAD_TILT_DEG, HEAD_CANT_DEG, DARK_LUX, WING_SENSOR_DARK_LUX);
 
     eyes_draw(frame, MOOD_IDLE, 0.0f, to_ms_since_boot(get_absolute_time()));
-    for (int page = 0; page < 8; page++) oled_send_page(frame, page);
+    compose_screens(0);
+    screens_forget(&screens_tx, SCREEN_LEFT);
+    screens_forget(&screens_tx, SCREEN_RIGHT);
+    const uint8_t *const start_frames[2] = {screen[0], screen[1]};
+    for (int i = 0; i < 4 && !screens_send(&screens_tx, start_frames, 2 * SCREEN_BYTES, oled_send); i++) {
+    } // a screen failing its writes gets more tries from the main loop
 
     calib_boot_bias(sensors_calibrate_gyro());
     sensors_read_adc_all();
@@ -972,7 +994,8 @@ int main(void) {
     beep(150); // ready
     absolute_time_t next = get_absolute_time();
     uint32_t tick = 0;
-    int page = 0;
+    uint32_t last_frame_ms = 0;
+    bool frame_out = true; // the last frame has reached both screens
     for (;;) {
         next = delayed_by_us(next, TICK_US);
         uint32_t ms = to_ms_since_boot(get_absolute_time());
@@ -991,21 +1014,28 @@ int main(void) {
         wings_step();
         lights_and_sound(ms);
 
-        // A strip every tick: a whole frame every 80 ms, 12 frames a second
+        // v2: a new frame every 80 ms (12 a second) once the last one is out; each tick sends at most one page's
+        // worth of changed columns over both screens (screens.h), the same I2C0 time the one screen had
         if (tick % 3 == 0) face_step(ms); // [combined] Xinrong's face: touch + expression, ~33 Hz
-        if (page == 0) {
+        if (ms - last_frame_ms >= 80 && (frame_out || ms - last_frame_ms >= 250)) {
+            last_frame_ms = ms;
             current_mood = choose_mood(ms);
             eyes_draw(frame, current_mood, point.sun.error / 0.8f, ms);
             if (!nina_eyes) face_copy_frame(frame); // [combined] show Xinrong's face
-            if (hud_on) hud_battery(frame, vbatt_pct(&vbatt), vbatt_charging(&vbatt), ms);
-            if (cal_state.needed && (ms / 700) % 2) hud_text(frame, 1, 1, "CAL NEEDED"); // blinks until `cal`
+            compose_screens(ms);
             static uint32_t last_screen;
             if (screen_period_ms && ms - last_screen >= (uint32_t)screen_period_ms) {
                 last_screen = ms;
                 screen_line();
             }
         }
-        page = oled_send_page(frame, page);
+        if (sensors.oled_redraw) {
+            sensors.oled_redraw = false;
+            screens_forget(&screens_tx, SCREEN_LEFT);
+            screens_forget(&screens_tx, SCREEN_RIGHT);
+        }
+        const uint8_t *const frames[2] = {screen[0], screen[1]};
+        frame_out = screens_send(&screens_tx, frames, 128, oled_send);
 
         link_poll();
         ota_poll(link_up());

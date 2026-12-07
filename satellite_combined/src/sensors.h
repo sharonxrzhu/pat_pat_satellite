@@ -4,7 +4,9 @@
 #include <stdint.h>
 
 typedef struct {
-    bool gyro_ok, rear_ok, adc_ok, battery_ok, oled_ok, body_ok;
+    bool gyro_ok, rear_ok, adc_ok, battery_ok, oled_ok, body_ok; // oled_ok: both eye screens answered
+    bool oled_each[2];     // [SCREEN_LEFT 0x3C, SCREEN_RIGHT 0x3D] answered at start-up
+    bool oled_redraw;      // a screen was set up again or drawn on by the self-test: send it everything again
     int16_t gyro_raw;      // last Z reading, counts (131 per deg/s); +/-32767 means past 250 deg/s
     uint32_t gyro_same;    // readings in a row that came back exactly equal (a frozen or asleep MPU-6050)
     uint32_t gyro_errors;  // failed reads since power-on
@@ -63,4 +65,7 @@ void sensors_solar(bool on);       // start or stop reading the wings (GP27/GP28
 
 // Sends one 128-byte strip of the frame, about 3.5 ms. The bus stays free between strips, so the gyro
 // never has to wait for a whole screen. Returns the next strip number to send.
-int oled_send_page(const uint8_t *frame, int page);
+// v2: two eye screens (screens.h). Sets one up (start-up and the self-test); writes n bytes of a page from a column.
+// A screen that did not answer at start-up is skipped (oled_send returns true without writing).
+bool oled_init(int screen);
+bool oled_send(int screen, int page, int col, const uint8_t *data, int n);

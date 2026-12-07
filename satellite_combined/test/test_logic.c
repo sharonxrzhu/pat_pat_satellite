@@ -6,11 +6,14 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../src/config.h"
+#include "../src/eyes.h"
 #include "../src/foc_math.h"
 #include "../src/ident.h"
 #include "../src/pointing.h"
+#include "../src/screens.h"
 #include "../src/vbatt.h"
 #include "../src/wings.h"
 
@@ -792,6 +795,96 @@ static void test_ident(void) {
     }
 }
 
+// --- v2: two eye screens ---------------------------------------------------------------------------------
+static int pixels(const uint8_t *f, int x0, int x1, float *mean_x) {
+    int n = 0;
+    float sx = 0;
+    for (int p = 0; p < 8; p++)
+        for (int x = x0; x < x1; x++)
+            for (int b = 0; b < 8; b++)
+                if ((f[p * 128 + x] >> b) & 1) n++, sx += (float)x;
+    if (mean_x) *mean_x = n ? sx / (float)n : -1;
+    return n;
+}
+
+static uint8_t fake_screen[2][SCREEN_BYTES];
+static int fake_bytes, fake_fail;
+static bool fake_send(int screen, int page, int col, const uint8_t *data, int n) {
+    CHECK(col >= 0 && n > 0 && col + n <= 128 && page >= 0 && page < 8, "send %d %d %d", page, col, n);
+    fake_bytes += n;
+    if (fake_fail) return false;
+    memcpy(&fake_screen[screen][page * 128 + col], data, (size_t)n);
+    return true;
+}
+
+static void test_screens(void) {
+    printf("two eye screens\n");
+    static uint8_t face[EYES_FRAME_BYTES], left[SCREEN_BYTES], right[SCREEN_BYTES];
+    // Nina's eyes, every mood, looking left, ahead and right, settled and mid-blink: nothing lost in the split, one
+    // eye on each screen, centred within a few columns when looking ahead
+    int worst_off = 0;
+    for (int m = 0; m < MOOD_COUNT; m++)
+        for (int g = -1; g <= 1; g++) {
+            eyes_reset();
+            for (uint32_t ms = 0; ms <= 6000; ms += 80) {
+                eyes_draw(face, (mood_t)m, (float)g, ms);
+                screens_split(face, left, right);
+                float lx, rx;
+                int nf = pixels(face, 0, 128, 0), nl = pixels(left, 0, 128, &lx), nr = pixels(right, 0, 128, &rx);
+                CHECK(nl + nr == nf, "mood %d gaze %d at %u ms: %d + %d pixels of %d", m, g, ms, nl, nr, nf);
+                if (nf > 200) CHECK(nl > 0 && nr > 0, "mood %d gaze %d: an empty screen", m, g);
+                if (g == 0 && nl > 200 && nr > 200 && m != MOOD_SEARCH && m != MOOD_IDLE) {
+                    int off = (int)fmaxf(fabsf(lx - 63.5f), fabsf(rx - 63.5f));
+                    if (off > worst_off) worst_off = off;
+                }
+            }
+        }
+    printf("  eyes split: worst centring %d columns off the screens' middle (looking ahead)\n", worst_off);
+    CHECK(worst_off <= 8, "eyes %d columns off centre", worst_off);
+
+    // Sending: a whole new frame goes out within the budget a call, in at most 16 calls; an unchanged frame sends
+    // nothing; a failed write is tried again
+    screens_tx_t tx;
+    memset(&tx, 0, sizeof tx);
+    screens_forget(&tx, 0);
+    screens_forget(&tx, 1);
+    memset(fake_screen, 0x33, sizeof fake_screen);
+    const uint8_t *const target[2] = {left, right};
+    int calls = 0;
+    bool done = false;
+    while (!done && calls < 40) {
+        fake_bytes = 0;
+        done = screens_send(&tx, target, 128, fake_send);
+        CHECK(fake_bytes <= 128, "%d bytes in one call", fake_bytes);
+        calls++;
+    }
+    CHECK(done && calls <= 16 && !memcmp(fake_screen[0], left, SCREEN_BYTES) && !memcmp(fake_screen[1], right, SCREEN_BYTES),
+          "first frame: %d calls", calls);
+    fake_bytes = 0;
+    CHECK(screens_send(&tx, target, 128, fake_send) && fake_bytes == 0, "unchanged frame sent %d bytes", fake_bytes);
+    // A blink: only the changed columns go
+    int total = 0;
+    eyes_reset();
+    for (uint32_t ms = 0; ms <= 8000; ms += 80) {
+        eyes_draw(face, MOOD_IDLE, 0, ms);
+        screens_split(face, left, right);
+        for (int k = 0; k < 6 && !screens_send(&tx, target, 128, fake_send); k++) {
+        }
+        total += fake_bytes;
+        fake_bytes = 0;
+        CHECK(!memcmp(fake_screen[0], left, SCREEN_BYTES) && !memcmp(fake_screen[1], right, SCREEN_BYTES),
+              "idle eyes at %u ms not all out in 6 ticks", ms);
+    }
+    printf("  idle eyes for 8 s: %d bytes sent, %.0f a frame (a full frame for both screens is 2048)\n", total,
+           (float)total / 100.0f);
+    CHECK(total < 100 * 2048 / 2, "idle eyes cost %d bytes", total);
+    memset(left, 0xFF, 128);
+    fake_fail = 1;
+    CHECK(!screens_send(&tx, target, 128, fake_send), "failed write counted as sent");
+    fake_fail = 0;
+    CHECK(screens_send(&tx, target, 128, fake_send) && !memcmp(fake_screen[0], left, SCREEN_BYTES), "retried");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) { // test_logic <scenario number> prints one run in detail
         const scenario_t *c = &scenarios[atoi(argv[1])];
@@ -811,6 +904,7 @@ int main(int argc, char **argv) {
     test_wing_aim();
     test_vbatt();
     test_ident();
+    test_screens();
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }
