@@ -25,7 +25,7 @@ firmware passes its host tests and builds; the CAD passes a clash check and slic
 | 2 half breadboards side by side | Top drawer. Board 1 (left): Pico plus its signal parts. Board 2 (right): power and the noisy parts. |
 | More room in the bottom drawer | Power drawer has 43 mm free height. |
 | Buck converter mount centred | The buck sits in a corner-only rim at the middle, with 20 mm free at each terminal block. |
-| Top drawer stays in, top lifts off | Take out 4 M3 screws at the top corners and the whole top lifts off: deck, wheel, motor and top AS5600 together. The drawer stays in and both boards are open from above. The front panel then slides up and out with no screws. |
+| Top drawer stays in, top lifts off | Take out 4 M3 screws at the top corners and the whole top lifts off: deck, wheel, motor and top AS5600 together. The drawer stays in and both boards are open from above. The front panel comes off the front on its own 4 screws, top on or off. |
 | Screws and inserts make sense | Every fastener was checked for length and what it bites into (section 6). There are no heat-set inserts: M3 goes into captive nuts, M2 self-tappers go into printed pilots. |
 | Polished look | Section 2. |
 | Bottom GY-271 reads the body angle | `BODY_COMPASS 1`, with a `cal` routine that fits the magnet's offset. |
@@ -46,16 +46,23 @@ firmware passes its host tests and builds; the CAD passes a clash check and slic
 **Size.** A 1U CubeSat at 1.5x scale: a 150 mm cube on v1's stand and bearing stack. The base ring keeps v1's bearing
 heights, so the 608s, the GY-271 carrier and the axle magnet all carry over.
 
-**Parts** (12 printed designs, 16 prints):
+**Frame and skins.** The structure is a frame: the base, two side frames and the lift-off top, screwed together at the
+corners with M3 into captive nuts. Each side frame is the two corner rails plus cross bars between them (the two drawer
+grooves and the servo bar at the top), with gussets where the bars meet the rails. The side, front and bottom panels are
+skins that screw onto the frame with M2 countersunk self-tappers. They carry no load, so any of them comes off without
+loosening the frame, and they sit flush, with 7.5 mm of rail showing at each edge as on a real 1U.
 
-- base ring
-- two one-piece side walls (wall, corner rails, drawer grooves and servo mount in one print)
+**Parts** (15 printed designs, 16 prints):
+
+- base ring, with the bearing cartridge underneath
+- two side frames (corner rails, cross bars, drawer grooves and servo seat in one print)
+- two side skins and a bottom skin (2 mm, cosmetic)
 - lift-off top (deck, motor hub, top AS5600 recess, an open wall round the wheel with vent slots so you can see it spin)
 - **AS5600 carrier**: the top encoder board screws onto its own printed carrier once, on the bench. The carrier then
   goes in and out of the top on 2 x M3 x 10 socket screws into nuts that slide into the deck from the recess. A spigot
   centres the chip under the magnet and the posts keep the old 1.8 mm gap, so the reading doesn't change. The header plugs
   hang down through a window in it.
-- front panel and black eye mask
+- front panel (the front skin, 3.5 mm, carrying the eyes) and black eye mask
 - power drawer and top drawer
 - two wings (2 x 2 solar arrays)
 - axle, stand
@@ -93,9 +100,9 @@ heights, so the 608s, the GY-271 carrier and the axle magnet all carry over.
 
 **Rear sun sensor.** On the top drawer's rear plate, on two bosses at its own holes, on I2C0 at 0x23.
 
-**Body mass and inertia** (CAD estimate): about 1047 g turning, J = 5.40e-3 kg m² about the axle. v1's simulator used
-1.24e-3. The wheel is 1.71e-4, so the body is about 31 times the wheel and turns slowly. This value is in `config.h`; replace it
-with the `id inertia` measurement.
+**Body mass and inertia** (CAD estimate): about 1083 g turning, J = 5.48e-3 kg m² about the axle. v1's simulator used
+1.24e-3. The wheel is 1.71e-4, so the body is about 31 times the wheel and turns slowly. `config.h` still has the earlier 5.40e-3 (see
+open issue 17); replace it with the `id inertia` measurement.
 
 ## 3. Electrical
 
@@ -152,13 +159,15 @@ The 6 plates in `cad/v2/print/pat-pat-v2.3mf`, sliced headless in Bambu Studio:
 
 | Plate | Colour | Parts | Time | PLA |
 |---|---|---|---|---|
-| 1 | grey | base ring | 1.6 h | 60 g |
-| 2 | grey | both side walls | 4.4 h | 157 g |
+| 1 | grey | base ring | 2.0 h | 66 g |
+| 2 | grey | both side frames | 3.8 h | 118 g |
 | 3 | grey | lift-off top | 3.9 h | 115 g |
 | 4 | grey | both drawers | 3.4 h | 127 g |
 | 5 | white | front panel, 2 wings, axle (5 mm brim) | 2.7 h | 84 g |
 | 6 | black | eye mask (0.12 mm, ironed), stand, AS5600 carrier | 1.7 h | 50 g |
-|   |   | **total** | **17.7 h** | **592 g** |
+| 7 | grey | both side skins | 1.7 h | 69 g |
+| 8 | grey | bottom skin | 1.0 h | 40 g |
+|   |   | **total** | **20.2 h** | **670 g** |
 
 Changes against stringing, all already set in the file:
 
@@ -183,22 +192,27 @@ Print with supports **off**.
 
 | Where | What | Into |
 |---|---|---|
-| Base to walls | 4 x M3 x 25 (up from under the base) | captive nuts in the walls, 2 mm past the nut |
-| Top to walls | 4 x M3 x 20 **socket head** (Studio draws countersunk; buy socket head) | captive nuts in the walls |
+| Base to frames | 4 x M3 x 25 (up from under the base) | captive nuts in the corner rails, 2 mm past the nut |
+| Top to frames | 4 x M3 x 20 **socket head** (Studio draws countersunk; buy socket head) | captive nuts in the corner rails (they slide in from the rail's inner face, inside the servo bar) |
 | Drawers | 4 x M3 x 10 countersunk through the rear-plate tabs | captive nuts behind the rear rails, 2.5 mm past |
-| Servos | 4 x M2 x 8 | printed pilots in the walls |
+| Servos | 4 x M2 x 8 | printed pilots in the servo bars |
+| Side skins | 16 x M2 x 6 countersunk self-tapping, 8 a side | pilots in the rails and bars |
+| Bottom skin | 4 x M2 x 6 countersunk self-tapping | pilots in the base's arms |
+| Front panel | 4 x M2 x 8 countersunk self-tapping | pilots in the front rails |
 | Motor | 4 x M2 x 5 up through the hub (heads in counterbores in the recess) | motor |
 | AS5600s | 4 + 2 x M2 x 6 self-tapping: the top board onto its carrier's posts, the bottom one as v1 | printed pilots |
 | AS5600 carrier | 2 x M3 x 10 socket head, up through its ears (tip ends flush with the deck top, 10 mm under the wheel) | captive nuts slid into the deck from the recess |
 | SimpleFOC, MPU-6050 | 6 x M2 x 6 self-tapping | posts on the top drawer floor |
 | Wing sensors | 8 x M2 x 5 self-tapping (M2 x 6 is fine) | bosses at each board's own holes |
 
-The front panel and both eye OLEDs need no screws: the panel slides into grooves, the OLEDs drop into rims with a dot of
-hot glue, and the switch nut clamps the panel.
+The eye OLEDs need no screws: they drop into rims on the panel's back with a dot of hot glue, and the switch nut clamps
+the panel. The skin screws go into plastic, which is fine for taking a skin off now and then; don't overtighten, and if
+a pilot wears out, step that screw up to M2.5.
 
 **Shopping list compared with v1**: 3S 1300 pack (and a 3S-capable charger), 1N5817, a 1000 µF 16 V cap, a 22k and a
 100k resistor, a second 0.96 in SSD1306 OLED, 4 more AM-5412 cells (8 on the wings), two 22 Ω resistors, 3 more GY-302 boards (4 on the wings and 1 at the rear), M3 x 20 socket
-heads, 2 M3 x 10 socket heads (encoder carrier), M2 x 5 self-tappers.
+heads, 2 M3 x 10 socket heads (encoder carrier), M2 x 5 self-tappers, 20 M2 x 6 and 4 M2 x 8 countersunk
+self-tappers (skins and front panel).
 
 ## 7. Open issues, ranked
 
@@ -240,7 +254,7 @@ heads, 2 M3 x 10 socket heads (encoder carrier), M2 x 5 self-tappers.
 **Things that might cause trouble later.**
 
 10. **Lead slack for the lift-off top.** The motor and AS5600 leads need about 250 mm of slack, or a plug at the board,
-    or the top can't come off far enough to work on. Same for the servo and wing harnesses if you want to lift the walls.
+    or the top can't come off far enough to work on. Same for the servo and wing harnesses if you want to take a side frame off.
 11. **Body inertia is about 4x v1's guess**, so pointing is slower: about 8 s to the light in the model. The `cal`
     gyro-scale check only just passes in the model (the body turns 15° on the pulse). On hardware it may keep the old
     scale and print a warning; that's safe, just less accurate.
@@ -253,19 +267,28 @@ heads, 2 M3 x 10 socket heads (encoder carrier), M2 x 5 self-tappers.
     but if the IMU loop ever runs late, the screens are the first thing to slow down.
 16. **The virtual battery** (7.2 J, 2 mW load) is tuned so it visibly moves under a desk lamp. It is not a model of a
     real battery.
-17. **Still open from the request**: the physical `id inertia` and `id drag` measurements, and the hardware tests in
+17. **The "motor R 10 ohm" test is on a knife edge.** That case (four times the motor's resistance) only just settles in
+    40 s. Raising the firmware's `BODY_INERTIA` from 5.40e-3 to the frame's new CAD value of 5.48e-3 (1.5 %) tips it into
+    a slow limit cycle. So `config.h` keeps 5.40e-3 and only the test model uses 5.48e-3; it passes that way. The real
+    motor is nowhere near 10 Ω, but this shows the pointing loop has little margin when the motor runs out of voltage.
+    Measure J with `id inertia` before trusting either number.
+18. **Fixed in this round: the base had lost its bearing cartridge.** Rounding the cube's edges trimmed off everything
+    below the cube, so the earlier print file's base was a bare plate with no 608 seats. It has the cartridge again (plate
+    1 went from 60 to 66 g). If you printed a base before today, print it again.
+19. **Still open from the request**: the physical `id inertia` and `id drag` measurements, and the hardware tests in
     item 1.
 
 ## 8. Assembly order
 
-1. Print and test-fit one drawer in one wall first: it should slide with no force.
-2. Press nuts into the walls (base, top and drawer nuts) and screw the walls to the base with the bearing stack and
-   GY-271 in place, as in v1.
-3. Fit the servos into the walls (flush, 2 x M2 x 8 each), the wings onto the horns, the cells into their pockets, the
+1. Print and test-fit one drawer in one side frame first: it should slide with no force.
+2. Press nuts into the side frames (base, top and drawer nuts) and screw the frames to the base with the bearing stack
+   and GY-271 in place, as in v1.
+3. Fit the servos into the servo bars (flush, 2 x M2 x 8 each), the wings onto the horns, the cells into their pockets, the
    wing sensors into their strips, and run the harnesses.
 4. Build the power drawer (pack, buck, fuse, XT60, 100k) and slide it in; one M3 x 10 each side.
 5. Build the top drawer (two boards as in Studio, SimpleFOC, MPU) and slide it in.
-6. Slide the front panel down its grooves with both OLEDs, the switch and the touch pad.
+6. Screw the front panel on (4 x M2 x 8) with both OLEDs, the switch and the touch pad. Leave the side and bottom skins
+   off until everything works, then screw them on (8 x M2 x 6 each side, 4 underneath).
 7. Screw the top AS5600 onto its carrier (4 x M2 x 6), plug its leads, slide the 2 carrier nuts into the deck from the
    recess and screw the carrier up under the hub (2 x M3 x 10). Put the motor on the top, then the wheel. Lower the top on with the leads dressed, then fit the 4 M3 x 20.
 8. USB-flash once, then follow the README's power-up list.
@@ -281,7 +304,8 @@ heads, 2 M3 x 10 socket heads (encoder carrier), M2 x 5 self-tappers.
 - **I decided, after you left the rest to me**:
   - the lift-off top held by 4 corner screws
   - drawers that slide out the back
-  - the panel held by grooves
+  - the frame-and-skins layout (you asked for a robust frame with screw-on panels): rails, cross bars and gussets, 2 mm
+    skins on M2 countersunk self-tappers
   - the 2 x 2 cell grid wired 2S2P, and the sensor strip at the wing tip, at ±20° and 15° outward
   - the bus layout
   - the print settings

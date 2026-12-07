@@ -51,9 +51,13 @@ PARTS = [
     ("eye_mask", "eye_mask", 0, 6, 128, 215, dict(ironing_type="top", layer_height="0.12")),
     ("stand", "stand", 0, 6, 128, 110, {}),
     ("enc_mount", "enc_mount", 0, 6, 225, 110, {}),
+    ("side_skin_right", "side_skin_right", 90, 7, 68, 128, {}),
+    ("side_skin_left", "side_skin_left", 90, 7, 188, 128, {}),
+    ("bottom_skin", "bottom_skin", 0, 8, 128, 128, {}),
 ]
 PLATES = {1: "grey: base ring", 2: "grey: side walls", 3: "grey: lift-off top", 4: "grey: both drawers",
-          5: "white: front panel, wings, axle", 6: "black: eye mask, stand, AS5600 carrier"}
+          5: "white: front panel, wings, axle", 6: "black: eye mask, stand, AS5600 carrier",
+          7: "grey: both side skins", 8: "grey: bottom skin"}
 GLOBAL = dict(wall_loops="3", sparse_infill_density="15%", sparse_infill_pattern="gyroid", top_shell_layers="5",
               bottom_shell_layers="4", enable_support="0", brim_type="no_brim", seam_position="aligned",
               elefant_foot_compensation="0.15", reduce_crossing_wall="1", reduce_infill_retraction="1",

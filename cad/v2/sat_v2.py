@@ -10,9 +10,11 @@ What changed from v1, and why (see V2_REPORT.md for the full list):
   * 150 mm cube so two 400-point half breadboards sit side by side in the top drawer, with 45-50 mm above them for
     jumper wires; the power drawer has 45 mm of height (v1: about 30).
   * The top (deck + wheel + motor + encoder) lifts off as one module after 4 screws from the top corners. The top drawer
-    stays in, and its breadboards are open from above. The front panel slides out upward once the top is off.
-  * Every printed part prints flat, with no supports. Side walls are one piece each: wall, corner rails, drawer
-    grooves and servo mount, printed on their outer face.
+    stays in, and its breadboards are open from above.
+  * Frame and skins: the base, the two side frames (corner rails and cross bars) and the lift-off top carry the load. The
+    side, front and bottom panels are 2-3.5 mm skins on M2 countersunk self-tapping screws, for looks and to close the
+    body; any of them comes off without touching the frame.
+  * Every printed part prints flat, with no supports.
   * Drawers have 0.5 mm clearance per side (v1 0.15-0.2, too tight) and lead-in chamfers. Printed rods/pins have
     0.3 mm diametral clearance.
   * Captive nut slots are 6.0 x 3.0 mm (M3 nut 5.5 x 2.4) with a chamfered mouth, all opening towards the inside of
@@ -50,7 +52,16 @@ M3, M3_HEAD, M3_CSK = 1.7, 3.3, 3.2    # clearance radius, socket head counterbo
 NUT_W, NUT_T, NUT_MOUTH = 6.0, 3.0, 0.6
 M2_PILOT, M2_CLEAR = 0.8, 1.15
 FIT_SLIDE = 0.5               # drawers, each side
-FIT_PANEL = 0.3               # front panel in its grooves
+FIT_PANEL = 0.3               # front panel in its rebates
+# Frame and skins (Nina, 2026-12-07): the structure is a frame (base, corner rails, cross bars, lift-off top); the side,
+# front and bottom panels are skins that screw onto it and carry no load
+SKIN_T = 2.0                  # side and bottom skins
+SKIN_Z = 67.5                 # side skins reach 5 mm into a rebate in each rail; the rails show 7.5 mm, as on a 1U
+FRAME_OUT = E - SKIN_T        # 73: outer face of the side frames' bars, under the skin
+SKIN_SCREWS = [(100.0, 65.0), (140.0, 65.0), (71.5, 40.0), (172.0, 40.0)]   # (y, |z|): rails x2, bottom and top bar
+PANEL_SCREWS = [(100.0, 64.6), (150.0, 64.6)]                               # (y, |x|): front panel into the front rails
+BOT_HOLE_R = 38.0             # bottom skin clears the bearing cartridge and its gussets
+BOT_SCREWS = [(50.0, 0.0), (-50.0, 0.0), (12.0, 50.0), (-12.0, -50.0)]     # (x, z): on the base's arms, clear of the wire groove
 
 # drawer grooves on the side walls (each drawer floor is 3 mm thick)
 FLOOR_T = 3.0
@@ -68,8 +79,8 @@ POWER_TAB_Y, TOP_TAB_Y = 95.0, 152.0
 
 # front panel
 PANEL_Z0, PANEL_Z1 = E - REC - 3.5, E - REC      # z 70-73.5
-PANEL_X = COL_IN + 2.0                            # 64.5: runs 2 mm into a groove in each front rail
-PANEL_TOP = SIDE_TOP + 1.7                        # and 1.7 mm up into a groove under the deck
+PANEL_X = 66.5                                    # 4 mm onto each front rail, in a rebate open to the front
+PANEL_TOP = SIDE_TOP - 0.3                        # stops just under the deck
 
 # wheel stack (v1 heights + 34): motor seat 189, flywheel 187-201, AS5600 PCB top 183.2
 DY_WHEEL = 34.0
@@ -127,6 +138,12 @@ def csk(p, inward, length):
     """Countersunk M3 from point p on an outer face, going along `inward` for `length`."""
     p, n = Vector(*p), Vector(*inward).normalized()
     return rod(p - n, p + n * length, M3) + cone(p - n * 0.01, p + n * M3_CSK, M3_CSK, 0.01)
+
+
+def csk2(p, inward, length):
+    """Countersunk M2 clearance from point p on an outer face, going along `inward` for `length`."""
+    p, n = Vector(*p), Vector(*inward).normalized()
+    return rod(p - n, p + n * length, M2_CLEAR) + cone(p - n * 0.01, p + n * 1.9, 1.95, 0.01)
 
 
 def nut_slot(c, axis, entry, length):
@@ -202,7 +219,29 @@ def base():
     b -= box(-w, w, floor, BASE_TOP + 1, z0, z1)
     for sx, sz in corners():
         b -= csk((sx * COL_C, Y0, sz * COL_C), (0, 1, 0), 8.0)
-    return b & outline()
+    b -= bottom_skin_shape(0.0)                                           # rebate for the bottom skin
+    for x, z in BOT_SCREWS:
+        b -= cyl_y(x, z, Y0, BASE_TOP + 1, M2_PILOT)
+    # round the cube's edges on the plate only: the bearing cartridge hangs below the cube and must not be trimmed off
+    return (b & outline()) + (b & box(-E, E, 0, Y0 + 0.01, -E, E))
+
+
+def bottom_skin_shape(fit):
+    """The bottom skin's outline: the underside between the corner pads, round the bearing cartridge."""
+    k = box(-E - 1, E + 1, Y0 - 1, Y0 + SKIN_T, -E - 1, E + 1)
+    for sx, sz in corners():
+        k -= box(sx * (COL_IN + fit), sx * (E + 2), Y0 - 2, Y0 + SKIN_T + 1, sz * (COL_IN + fit), sz * (E + 2))
+    return k - cyl_y(0, 0, Y0 - 2, Y0 + SKIN_T + 1, BOT_HOLE_R - fit)   # fit < 0 (the skin): a bigger hole
+
+
+def bottom_skin():
+    """Bottom skin: 2 mm, in a rebate under the base between its four corner pads, round the bearing cartridge. Four
+    M2 x 6 countersunk self-tapping screws up into the base's arms. Cosmetic: the base ring carries the load. Print outer
+    face down."""
+    k = bottom_skin_shape(-0.3) & box(-E, E, Y0, Y0 + SKIN_T - 0.01, -E, E)
+    for x, z in BOT_SCREWS:
+        k -= csk2((x, Y0, z), (0, 1, 0), SKIN_T + 1)
+    return k & outline()
 
 
 # ---------------------------------------------------------------- side walls
@@ -211,8 +250,8 @@ def groove(floor_y):
     below and at its edge. Ribs run from the rear face to the front rail, with a 45-degree lead-in at the rear."""
     lo, hi = floor_y - FIT_SLIDE, floor_y + FLOOR_T + FIT_SLIDE
     z0, z1 = DRAWER_REAR + PLATE_T + 0.3, COL_IN + 0.01          # ribs stop at the rear plates' inner face
-    g = box(RIB_IN, WALL_IN + 0.01, max(lo - 3.0, BASE_TOP), lo, z0, z1) + box(RIB_IN, WALL_IN + 0.01, hi, hi + 3.0, z0, z1)
-    g += box(COL_IN, WALL_IN + 0.01, lo - 0.01, hi + 0.01, -COL_IN, z1)
+    g = box(RIB_IN, FRAME_OUT, max(lo - 3.0, BASE_TOP), lo, z0, z1) + box(RIB_IN, FRAME_OUT, hi, hi + 3.0, z0, z1)
+    g += box(COL_IN, FRAME_OUT, lo - 0.01, hi + 0.01, -COL_IN, z1)
     lead = Pos(RIB_IN, (lo + hi) / 2, z0) * Rot(0, 45, 0) * Box(3.0, hi - lo + 6.02, 3.0)
     g -= lead
     g += box(RIB_IN, COL_IN, lo - 0.01, hi + 0.01, DRAWER_FRONT + 0.4, DRAWER_FRONT + 3.0)   # front stop
@@ -220,23 +259,37 @@ def groove(floor_y):
 
 
 def side_right():
-    """Right side wall in one piece: the 4 mm wall, both corner rails, both drawer grooves, the wing servo's window and tab
-    bosses, and the nut slots for every screw that meets it. Print it on its outer face: everything else stands up from
-    the bed, the nut slots open upward or as a 3 mm bridge, no supports.
+    """Right side frame: the two corner rails and four cross bars between them (the power drawer's groove, the top
+    drawer's groove, and the servo bar at the top), with gussets where the bars meet the rails. It carries the load; the
+    side skin only covers it. Print it on its outer face: the rails and bars lie flat, the nut slots open upward or as a
+    3 mm bridge, no supports.
 
-    Screws into it: 2 from the base (M3 x 25, nuts at y 84), 2 from the top module (M3 x 20, nuts at y 169), and one
-    drawer screw per drawer into the right rear rail (M3 x 10, nuts behind the rear plate tabs)."""
-    w = box(WALL_IN, E, BASE_TOP, SIDE_TOP, -E, E)
-    for sz in signs():
-        w += box(COL_IN, E, BASE_TOP, SIDE_TOP, sz * COL_IN, sz * E)
+    Screws into it: 2 from the base (M3 x 25, nuts at y 84), 2 from the top module (M3 x 20, nuts at y 169), one drawer
+    screw per drawer into the right rear rail (M3 x 10), the side skin (8 x M2 x 6) and the front panel (2 x M2 x 8)."""
+    w = box(COL_IN, E, BASE_TOP, SIDE_TOP, -E, -COL_IN) + box(COL_IN, E, BASE_TOP, SIDE_TOP, COL_IN, E)
+    bars = [(BASE_TOP, POWER_FLOOR + FLOOR_T + FIT_SLIDE + 3.0), (TOP_FLOOR - FIT_SLIDE - 3.0, TOP_FLOOR + FLOOR_T + FIT_SLIDE + 3.0),
+            (154.0, SIDE_TOP)]
+    for y0, y1 in bars:
+        w += box(COL_IN, FRAME_OUT, y0, y1, -COL_IN - 0.01, COL_IN + 0.01)
     w += groove(POWER_FLOOR) + groove(TOP_FLOOR)
-    # front panel groove in the front rail, open at the top
-    w -= box(COL_IN - 0.01, PANEL_X + FIT_PANEL, BASE_TOP - 0.01, SIDE_TOP + 0.01, PANEL_Z0 - FIT_PANEL, PANEL_Z1 + FIT_PANEL)
-    # corner screws: from below and from above, nuts slide in from the rail's inner (z) face
+    g = 6.0                                                                 # gussets in the open bays, 6 mm legs
+    for (ya, yb) in ((bars[0][1], bars[1][0]), (bars[1][1], bars[2][0])):
+        bay = box(COL_IN, FRAME_OUT, ya, yb, -COL_IN, COL_IN)
+        for y in (ya, yb):
+            for sz in signs():
+                w += (Pos((COL_IN + FRAME_OUT) / 2, y, sz * COL_IN) * Rot(45, 0, 0) * Box(FRAME_OUT - COL_IN, g * 1.414, g * 1.414)) & bay
+    # skin rebate in each rail: the skin's edges sit flush with the rails' outer faces
     for sz in signs():
-        for y in (84.0, 169.0):
-            c = (COL_C, y, sz * COL_C)
-            w -= nut_slot(c, (0, 1, 0), (0, 0, -sz), COL / 2)
+        w -= box(FRAME_OUT, E + 1, BASE_TOP - 1, SIDE_TOP + 1, sz * (COL_IN - 1), sz * (SKIN_Z + 0.2))
+    # front panel rebate in the front rail, open to the front
+    w -= box(COL_IN - 0.01, PANEL_X + FIT_PANEL, BASE_TOP - 0.01, SIDE_TOP + 0.01, PANEL_Z0 - FIT_PANEL, E + 1)
+    for y, x in PANEL_SCREWS:
+        w -= rod((x, y, PANEL_Z0 + 0.01), (x, y, PANEL_Z0 - 6.5), M2_PILOT)
+    # corner screws: from below and from above. The lower nuts slide in from the rail's inner (z) face; the upper ones,
+    # inside the servo bar, from the rail's inner (x) face
+    for sz in signs():
+        w -= nut_slot((COL_C, 84.0, sz * COL_C), (0, 1, 0), (0, 0, -sz), COL / 2)
+        w -= nut_slot((COL_C, 169.0, sz * COL_C), (0, 1, 0), (-1, 0, 0), COL_C - COL_IN)
         w -= cyl_y(COL_C, sz * COL_C, BASE_TOP - 1, 90.0, M3)
         w -= cyl_y(COL_C, sz * COL_C, 163.0, SIDE_TOP + 1, M3)
     # drawer plate tabs: a rebate in the rear rail, the screw along z, nut from the rail's inner (x) face
@@ -244,19 +297,38 @@ def side_right():
         w -= box(COL_IN - 0.01, COL_IN + 4.3, y - TAB_W / 2 - TAB_WEDGE - 0.3, y + TAB_W / 2 + 0.3, -E - 1, DRAWER_REAR + PLATE_T + 0.3)
         w -= rod((COL_IN + 2.0, y, -E - 1), (COL_IN + 2.0, y, -COL_IN + 0.5), M3)
         w -= nut_slot((COL_IN + 2.0, y, -66.0), (0, 0, 1), (-1, 0, 0), 2.0)
-    # wing servo: case through the wall, case top flush with the outer face; tabs on two bosses inside
+    # wing servo in the servo bar: case through the bar (its top flush with the skin's outer face), tabs on the bar's
+    # inner face, room inside the tabs for the rest of the case
     hw = 6.1 + 0.3
-    w -= box(WALL_IN - 1, E + 1, SERVO_Y - hw, SERVO_Y + hw, SERVO_Z0 - 0.3, SERVO_Z1 + 0.3)
+    w -= box(SERVO_TAB_X - 0.01, E + 1, SERVO_Y - hw, SERVO_Y + hw, SERVO_Z0 - 0.3, SERVO_Z1 + 0.3)
+    w -= box(COL_IN - 1, SERVO_TAB_X, SERVO_Y - hw, SERVO_Y + hw, SERVO_TAB_Z[1] - 4.0, SERVO_TAB_Z[0] + 4.0)
     for z in SERVO_TAB_Z:
-        w += box(SERVO_TAB_X, WALL_IN + 0.01, SERVO_Y - 5.0, SERVO_Y + 5.0, z - 3.5, z + 3.5)
-        w -= rod((SERVO_TAB_X - 1, SERVO_Y, z), (WALL_IN - 0.5, SERVO_Y, z), M2_PILOT)
-    w -= box(SERVO_TAB_X - 1, WALL_IN, SERVO_Y - hw, SERVO_Y + hw, SERVO_Z0 - 0.3, SERVO_Z1 + 0.3)
+        w -= rod((SERVO_TAB_X - 1, SERVO_Y, z), (FRAME_OUT - 1.0, SERVO_Y, z), M2_PILOT)
     wy, wz, wr = WIRE_HOLE
-    w -= rod((WALL_IN - 1, wy, wz), (E + 1, wy, wz), wr)
-    # outer face: a shallow line where each rail meets the wall, as on a real 1U
-    for sz in signs():
-        w -= box(E - 0.6, E + 1, BASE_TOP - 1, SIDE_TOP + 1, sz * (COL_IN - 0.5), sz * (COL_IN + 0.5))
+    w -= rod((COL_IN - 1, wy, wz), (E + 1, wy, wz), wr)
+    # skin screws
+    for y, z in SKIN_SCREWS:
+        for sz in signs():
+            w -= rod((FRAME_OUT + 0.01, y, sz * z), (FRAME_OUT - 7.0, y, sz * z), M2_PILOT)
     return w & outline()
+
+
+def side_skin_right():
+    """Right side skin: 2 mm, flush with the rails, 8 x M2 x 6 countersunk self-tapping screws into the frame. Windows for
+    the wing servo's case and its wire. Cosmetic: the frame carries the load. Print outer face down."""
+    k = box(FRAME_OUT, E, BASE_TOP + 0.2, SIDE_TOP - 0.2, -SKIN_Z, SKIN_Z)
+    hw = 6.1 + 0.3
+    k -= box(FRAME_OUT - 1, E + 1, SERVO_Y - hw, SERVO_Y + hw, SERVO_Z0 - 0.3, SERVO_Z1 + 0.3)
+    wy, wz, wr = WIRE_HOLE
+    k -= rod((FRAME_OUT - 1, wy, wz), (E + 1, wy, wz), wr)
+    for y, z in SKIN_SCREWS:
+        for sz in signs():
+            k -= csk2((E, y, sz * z), (-1, 0, 0), SKIN_T + 1)
+    return k & outline()
+
+
+def side_skin_left():
+    return mirror(side_skin_right(), about=Plane.YZ)
 
 
 def side_left():
@@ -306,8 +378,6 @@ def top_module():
     for sx, sz in corners():
         t -= cyl_y(sx * COL_C, sz * COL_C, SIDE_TOP - 1, Y1 + 1, M3)
         t -= cyl_y(sx * COL_C, sz * COL_C, DECK_TOP + 1.0, Y1 + 1, M3_HEAD)
-    # groove the front panel's top edge runs into
-    t -= box(-PANEL_X - FIT_PANEL, PANEL_X + FIT_PANEL, SIDE_TOP - 1, PANEL_TOP + 0.3, PANEL_Z0 - FIT_PANEL, PANEL_Z1 + FIT_PANEL)
     return t & outline()
 
 
@@ -351,7 +421,8 @@ def eye_box(ex, a0, a1, c0, c1, z0, z1):
 
 
 def front_panel():
-    """Front face. Slides down into grooves in the two front rails and under the deck: no screws. Two OLEDs, one per eye, stood
+    """Front face, a skin like the sides: it sits in rebates open to the front of the two front rails, under the deck, on
+    4 x M2 x 8 countersunk self-tapping screws. Two OLEDs, one per eye, stood
     portrait (headers in), each drops into its own rim on the back (glass in a pocket, lit area through a window, a dot of hot glue on the rim); the
     toggle switch on top is the pet's antenna (its nut clamps the panel); Xinrong's TTP223 touch pad sits in a pocket 1.2 mm
     under the tummy ring. Print face down (the eye-mask pocket is a 37 mm bridge, fine on the P1P)."""
@@ -370,6 +441,9 @@ def front_panel():
     p -= box(-8.5, 8.5, TOUCH_Y - 6.5, TOUCH_Y + 6.5, PANEL_Z0 - 1, PANEL_Z1 - 1.2)
     ring = rod((0, TOUCH_Y, PANEL_Z1 - 0.4), (0, TOUCH_Y, PANEL_Z1 + 1), 6.0) - rod((0, TOUCH_Y, PANEL_Z1 - 1), (0, TOUCH_Y, PANEL_Z1 + 2), 5.2)
     p -= ring
+    for y, x in PANEL_SCREWS:
+        for sx in signs():
+            p -= csk2((sx * x, y, PANEL_Z1), (0, 0, -1), PANEL_Z1 - PANEL_Z0 + 1)
     return p & outline()
 
 
@@ -577,8 +651,11 @@ def stand():
 # each part with the direction (assembly coordinates: x right, y up, z front) that faces the bed when printed
 PARTS = dict(
     base=(base, (0, 1, 0)),                     # top face down: the bearing seat and nut slots open upward
-    side_right=(side_right, (1, 0, 0)),         # outer face down: smooth skin outside, grooves and rails up
+    side_right=(side_right, (1, 0, 0)),         # outer face down: rails and bars flat, grooves up
     side_left=(side_left, (-1, 0, 0)),
+    side_skin_right=(side_skin_right, (1, 0, 0)),   # outer face down
+    side_skin_left=(side_skin_left, (-1, 0, 0)),
+    bottom_skin=(bottom_skin, (0, -1, 0)),
     top=(top_module, (0, -1, 0)),               # deck down, rim and hub up
     front_panel=(front_panel, (0, 0, 1)),       # face down: the eye, switch and touch features open upward
     eye_mask=(eye_mask, (0, 0, 1)),

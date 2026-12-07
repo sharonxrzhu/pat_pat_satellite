@@ -30,9 +30,9 @@ static float noise(float size) {
 }
 
 // --- Plant ---------------------------------------------------------------------------------------------
-// The body's inertia about the axle: the v2 CAD (2026-12-07, ~1047 g turning), was 1.24e-3 for v1. Kept apart from
+// The body's inertia about the axle: the v2 CAD (2026-12-07, ~1083 g turning), was 1.24e-3 for v1. Kept apart from
 // config.h's BODY_INERTIA so the tests can tell the controller's guess from the plant's truth.
-#define PLANT_BODY_INERTIA 5.40e-3
+#define PLANT_BODY_INERTIA 5.48e-3
 typedef struct {
     float scale_i, drag, ohms, sun_scale;
     float wheel, body, heading, integral_unused;

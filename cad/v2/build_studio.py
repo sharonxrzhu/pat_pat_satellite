@@ -55,18 +55,29 @@ PARTS = {  # slug: (maker, name, colour, piece (id, label, open move) or None, s
     "ece-v2-base": ("base", "v2 base ring", BLACK, None,
                     "150 x 150 x 6 mm bottom ring with v1's bearing cartridge (two 608s, GY-271 carrier well) underneath.",
                     "Print top face down (cartridge up): no supports. 4 x M3 x 25 countersunk from below into the corner rails."),
-    "ece-v2-side-right": ("side_right", "v2 right side wall", BLACK, None,
-                          "Right wall in one piece: wall, both corner rails, drawer grooves (0.5 mm per side), wing servo window and "
-                          "tab bosses, nut slots for the base, top and drawer screws, front panel groove.",
-                          "Print on its outer face. No supports: ribs and bosses stand up, nut slots open upward or bridge 3 mm."),
-    "ece-v2-side-left": ("side_left", "v2 left side wall", BLACK, None, "Mirror of the right wall.", "As the right wall."),
+    "ece-v2-side-right": ("side_right", "v2 right side frame", BLACK, None,
+                          "Structural side frame: both corner rails and four cross bars (power drawer groove, top drawer groove, "
+                          "servo bar) with gussets; drawer grooves (0.5 mm per side), wing servo seat, nut slots for the base, top "
+                          "and drawer screws, rebates and pilots for the side skin and the front panel.",
+                          "Print on its outer face. No supports: rails and bars lie flat, nut slots open upward or bridge 3 mm."),
+    "ece-v2-side-left": ("side_left", "v2 left side frame", BLACK, None, "Mirror of the right frame.", "As the right frame."),
+    "ece-v2-side-skin-right": ("side_skin_right", "v2 right side skin", GREY, ("skin", "Right side skin", [45, 0, 0]),
+                               "2 mm cosmetic skin over the right frame, flush with the rails; 8 x M2 x 6 countersunk "
+                               "self-tapping screws. Windows for the wing servo and its wire.",
+                               "Print outer face down."),
+    "ece-v2-side-skin-left": ("side_skin_left", "v2 left side skin", GREY, ("skin", "Left side skin", [-45, 0, 0]),
+                              "Mirror of the right skin.", "Print outer face down."),
+    "ece-v2-bottom-skin": ("bottom_skin", "v2 bottom skin", GREY, ("skin", "Bottom skin", [0, -45, 0]),
+                           "2 mm cosmetic skin in a rebate under the base, round the bearing cartridge; 4 x M2 x 6 countersunk "
+                           "self-tapping screws.",
+                           "Print outer face down."),
     "ece-v2-top": ("top_module", "v2 top module (lifts off)", BLACK, ("top", "Top module", [0, 90, 0]),
                    "Deck, motor hub, AS5600 recess and the open wall round the wheel. 4 x M3 x 20 from the top corners hold it; "
                    "take them out and the top lifts off with the wheel, motor and encoder.",
                    "Print deck down. The AS5600 recess is a 36 mm round bridge. No supports."),
-    "ece-v2-front-panel": ("front_panel", "v2 front panel", GREY, ("panel", "Front panel", [0, 140, 0]),
-                           "Slides down into the front rails' grooves (no screws) once the top is off. OLED rim, switch antenna, "
-                           "touch pad pocket.",
+    "ece-v2-front-panel": ("front_panel", "v2 front panel", GREY, ("panel", "Front panel", [0, 0, 45]),
+                           "Front skin: sits in rebates in the front rails, 4 x M2 x 8 countersunk self-tapping screws; comes off "
+                           "the front with the top still on. OLED rims, switch antenna, touch pad pocket.",
                            "Print face down."),
     "ece-v2-eye-mask": ("eye_mask", "v2 eye mask", DARK, None, "Black inlay round the eyes.", "Print in black, 0.12 mm, ironed."),
     "ece-v2-tray-power": ("tray_power", "v2 power drawer", GREY, ("tray", "Power drawer", [0, 0, -100]),
@@ -149,8 +160,10 @@ def assemble(src):
     I = []
     # structure
     I += [inst("stand", "ece-v2-stand", "Stand"), inst("axle", "ece-v2-axle", "Axle"),
-          inst("base", "ece-v2-base", "Base ring"), inst("sideR", "ece-v2-side-right", "Right side wall"),
-          inst("sideL", "ece-v2-side-left", "Left side wall"), inst("top", "ece-v2-top", "Top module (lifts off)"),
+          inst("base", "ece-v2-base", "Base ring"), inst("sideR", "ece-v2-side-right", "Right side frame"),
+          inst("sideL", "ece-v2-side-left", "Left side frame"),
+          inst("skinR", "ece-v2-side-skin-right", "Right side skin"), inst("skinL", "ece-v2-side-skin-left", "Left side skin"),
+          inst("skinB", "ece-v2-bottom-skin", "Bottom skin"), inst("top", "ece-v2-top", "Top module (lifts off)"),
           inst("panelF", "ece-v2-front-panel", "Front panel"), inst("mask", "ece-v2-eye-mask", "Eye mask", on="panelF.panel"),
           inst("tray1", "ece-v2-tray-power", "Power drawer"), inst("tray2", "ece-v2-tray-electronics", "Top drawer")]
     # bearing stack and bottom compass: v1 heights, unchanged
@@ -239,6 +252,17 @@ def assemble(src):
     # 1000 uF on board 2's servo rail (was across the buck's output in v1)
     bp13 = np.array([-24.02 + 27.4, 9.5, -2.54 + 2.54]) + T_BB
     I.append(inst("capS", "1000-f-25-v-low-esr-capacitor", "1000 uF on the servo 5 V rail", (bp13[0] + 1.27, bp13[1], bp13[2] + 2.54), on="tray2.tray"))
+    # skin screws: M2 countersunk self-tapping into the frame
+    for n, (y, z) in enumerate(V.SKIN_SCREWS):
+        for sz in V.signs():
+            k = f"{n}{sz + 1}"
+            I.append(inst(f"skRs{k}", "m2-x-6-self-tapping-screw", "Skin screw M2 x 6 (countersunk)", (V.E, y, sz * z), [0, 0, -0.707107, 0.707107], on="skinR.skin"))
+            I.append(inst(f"skLs{k}", "m2-x-6-self-tapping-screw", "Skin screw M2 x 6 (countersunk)", (-V.E, y, sz * z), [0, 0, 0.707107, 0.707107], on="skinL.skin"))
+    for n, (x, z) in enumerate(V.BOT_SCREWS):
+        I.append(inst(f"skBs{n}", "m2-x-6-self-tapping-screw", "Skin screw M2 x 6 (countersunk)", (x, V.Y0, z), [1, 0, 0, 0], on="skinB.skin"))
+    for n, (y, x) in enumerate(V.PANEL_SCREWS):
+        for sx in V.signs():
+            I.append(inst(f"pfs{n}{sx + 1}", "m2-screw-8mm", "Panel screw M2 x 8 (countersunk self-tapping)", (sx * x, y, V.PANEL_Z1), [0.707107, 0, 0, 0.707107], on="panelF.panel"))
     # screws and nuts that hold the structure
     n = 0
     for sx, sz in V.corners():
