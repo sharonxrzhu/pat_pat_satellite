@@ -166,7 +166,7 @@ extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
 #define REMOTE_IDLE_STOP_MS 30000
 
 // --- Satellite. ASSUMED: from the CAD and the simulator -------------------------------------------
-#define BODY_INERTIA 1.24e-3f
+#define BODY_INERTIA 5.21e-3f // v2 CAD: about the axle, turning mass ~1003 g. Measure it with `id inertia`
 #define WHEEL_INERTIA 1.71e-4f
 
 // --- Sun pointing. Tuned against the simulated plant, not hardware --------------------------------
@@ -197,7 +197,8 @@ extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
 #define WORRIED_AFTER_MS 10000 // searching this long with no light found: worried eyes
 
 // --- Calibration (`cal`, calib.c) and system ID (`id inertia`, `id drag`) -----------------------------------------
-#define CAL_PULSE_RPM 150.0f    // the gentle wheel pulse: up to this and back, about 40 deg of body turn with seals out
+#define CAL_PULSE_RPM 300.0f    // the gentle wheel pulse: up to this and back. On the v2 body (5.2e-3 kg m^2) about
+                                // 29 deg of body turn with seals out, 15 sealed (plant model; 150 was v1's)
 #define CAL_PULSE_MS 300        // held this long at the top
 #define CAL_STILL_NOISE_DPS 0.5f // gyro noise over this while "at rest": something is moving
 #define ID_STEP_RPM 150.0f      // id inertia's wheel step. Body rate stays under the gyro's 250 deg/s range

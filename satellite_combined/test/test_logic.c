@@ -26,6 +26,9 @@ static float noise(float size) {
 }
 
 // --- Plant ---------------------------------------------------------------------------------------------
+// The body's inertia about the axle: the v2 CAD (2026-12-07, ~1003 g turning), was 1.24e-3 for v1. Kept apart from
+// config.h's BODY_INERTIA so the tests can tell the controller's guess from the plant's truth.
+#define PLANT_BODY_INERTIA 5.21e-3
 typedef struct {
     float scale_i, drag, ohms, sun_scale;
     float wheel, body, heading, integral_unused;
@@ -45,7 +48,7 @@ static void plant_step(plant_t *p, float volts, float dt) {
     if (amps < -MOTOR_MAX_AMPS) amps = -MOTOR_MAX_AMPS;
     double applied = kt * amps;
     double inside = frict(rel, 0.001, 2e-6);
-    double iw = 1.71e-4, ib = 1.24e-3 * p->scale_i;
+    double iw = 1.71e-4, ib = PLANT_BODY_INERTIA * p->scale_i;
     p->wheel += (float)((applied - inside) / iw * dt);
     double on_body = -applied + inside;
     double coulomb = 0.004 * p->drag, stiction = 0.005 * p->drag;
@@ -764,7 +767,7 @@ static void test_ident(void) {
             int n = record_step(plant(scales[a], drags[d], MOTOR_OHMS), ID_STEP_RPM, 6.0f, 0.0f);
             inertia_fit_t f;
             bool ok = ident_inertia_fit(tr_t, tr_rel, tr_body, n, 50, WHEEL_INERTIA, ID_STILL_RAD_S, &f);
-            float truth = 1.24e-3f * scales[a];
+            float truth = (float)PLANT_BODY_INERTIA * scales[a];
             printf("  id inertia, J x%.1f, drag x%.1f: J_body %.3g (true %.3g, drag-free sum %.3g), drag %.2f mN m "
                    "(true %.2f), %d samples\n", scales[a], drags[d], f.j_body, truth, f.simple, f.coulomb * 1e3f,
                    4.0f * drags[d], f.used);
