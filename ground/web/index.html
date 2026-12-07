@@ -1018,9 +1018,15 @@ function judgeAll() {
   });
 
   part('oled', 'Screen (SSD1306)', 'I2C0 0x3C · J5 · 128×64', [/^oled$/, /^i2c0\.3c$/],
-    ['Not answering at 0x3C (some boards are 0x3D)', 'Answers but stays dark (charge pump)'], r => {
+    ['Not answering at 0x3C (some boards are 0x3D)', 'Writes failing or cut off (stray dots or lines on the screen)', 'Answers but stays dark (charge pump)'], r => {
     if (!need(r)) return;
     r.rows.push(['At start-up', t.seen.oled ? 'answered' : 'did not answer']);
+    if (hFresh && h.oled_err !== undefined) {
+      const er = perSec(x => x.oled_err);
+      r.rows.push(['Failed writes', h.oled_err + (H.hist.length > 1 ? ` (${er.toFixed(1)}/s)` : '')]);
+      if (er > 5) r.issues.push({lvl: 'bad', what: `${er.toFixed(0)} screen writes a second fail or are cut off.`, fix: 'Cut-off writes leave stray dots and lines on the screen. Check J5 (SDA GP0, SCL GP1, 3V3, GND); if the wiring is good, lower I2C0_HZ.'});
+      else if (er > 0.2) r.issues.push({lvl: 'warn', what: `${er.toFixed(1)} screen writes a second fail.`, fix: 'A loose wire on J5 or noise on I2C0: the picture may glitch now and then.'});
+    }
     if (!t.seen.oled) r.issues.push({lvl: 'bad', what: 'The screen did not answer at 0x3C at start-up.', fix: 'Check J5: 4 wires and 3V3. Some boards are set to 0x3D (a jumper on the back). It is only set up at start: restart after fixing.'});
     else r.issues.push({lvl: 'info', what: 'The satellite can\'t see whether pixels light up.', fix: 'Compare it with Show the screen on the Dashboard. Dark but answering: its charge pump needs 0x8D 0x14 (the firmware sends it).'});
   });

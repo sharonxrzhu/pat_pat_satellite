@@ -11,6 +11,7 @@ typedef struct {
     uint32_t gyro_reinits; // times it was set up again after freezing or not answering for a second
     uint16_t rear_raw;     // last rear BH1750 count; 65535 means saturated
     uint32_t rear_errors;  // failed reads since power-on
+    uint32_t oled_errors;  // OLED writes that failed or were cut off
     bool i2c0_clear; // SDA and SCL both high at start-up (false: a chip or a short holds the bus)
     // Bottom compass (GY-271): the body's angle against the magnet on the stand's fixed axle, 0..2 pi, once
     // calibrated (`calbody`). Zero is where the body was when calibration started, or where `calbody zero` was.

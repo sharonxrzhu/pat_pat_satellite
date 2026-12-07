@@ -142,6 +142,7 @@ static void print_status(void) {
     printf("sun error %.1f deg, gyro %.3f rad/s, wheel %.0f rpm (asked %.0f)\n", point.sun.error * RAD_TO_DEG,
            sensors.gyro * GYRO_SIGN, motor.speed * RAD_TO_RPM, motor.target * RAD_TO_RPM);
     printf("light left %.0f right %.0f rear %.0f lux\n", motor.lux_left, motor.lux_right, sensors.lux_rear);
+    printf("oled: %s, %lu writes failed\n", sensors.oled_ok ? "answered" : "not answering", (unsigned long)sensors.oled_errors);
     printf("i2c0 %lu Hz%s, i2c1 %lu Hz%s, last reset: %s\n", (unsigned long)i2c0_baud,
            sensors.i2c0_clear ? "" : " (was stuck low at start)", (unsigned long)motor.i2c1_baud,
            motor.i2c1_clear ? "" : " (was stuck low at start)", reset_reason);
@@ -169,7 +170,7 @@ static void print_status(void) {
            sensors.wing_left_uw, wing_left.angle_deg, servos_live[1] ? wing_names[wing_left.state] : "limp",
            sensors.wing_left_range, sensors.wing_left_clipped ? ", CLIPPED" : "");
     printf("alignment: %d pole pairs, direction %d\n", motor.pole_pairs_seen, motor.direction);
-    printf("encoder: magnet %s%s%s, agc %u of 255, magnitude %u\n", (motor.enc_status & 0x20) ? "found" : "not found",
+    printf("encoder: magnet %s%s%s, agc %u of 128 (best near 64), magnitude %u\n", (motor.enc_status & 0x20) ? "found" : "not found",
            (motor.enc_status & 0x10) ? ", too weak (move closer)" : "", (motor.enc_status & 0x08) ? ", too strong (move away)" : "",
            motor.enc_agc, motor.enc_magnitude);
     if (motor.fault != FAULT_NONE)
@@ -741,7 +742,7 @@ static void health_line(uint32_t ms) {
            "\"rear\":{\"ok\":%d,\"raw\":%u,\"err\":%lu},\"front_err\":[%lu,%lu],"
            "\"enc\":{\"jit\":%d,\"raw\":%u,\"err\":%lu,\"status\":%u,\"agc\":%u,\"mag\":%u,\"pp\":%d,\"pp_want\":%d},"
            "\"drv\":{\"nft\":%d,\"en\":%d,\"fault_rpm\":%.0f},\"core1\":{\"ticks\":%lu,\"worst\":%lu,\"late\":%lu},"
-           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"touch\":%d,\"pats\":%lu,"
+           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oled_err\":%lu,\"touch\":%d,\"pats\":%lu,"
            "\"wifi\":{\"mode\":\"%s\",\"rssi\":%d,\"client\":%d,\"dropped\":%lu},\"ble\":%d,\"ota\":%d}\n",
            (unsigned long)(ms / 1000), reset_reason, (unsigned long)i2c0_baud, (unsigned long)motor.i2c1_baud,
            sensors.i2c0_clear, motor.i2c1_clear, sensors.gyro_ok, sensors.gyro_raw, (unsigned long)sensors.gyro_same,
@@ -751,7 +752,7 @@ static void health_line(uint32_t ms) {
            motor.pole_pairs_seen, POLE_PAIRS, gpio_get(PIN_NFT), gpio_get_out_level(PIN_EN),
            motor.fault_speed * RAD_TO_RPM, (unsigned long)motor.ticks, (unsigned long)motor.worst_tick_us,
            (unsigned long)motor.overruns, servos_live[0], servos_live[1], sensors.wing_right_clipped,
-           sensors.wing_left_clipped, sensors.oled_ok, gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
+           sensors.wing_left_clipped, sensors.oled_ok, (unsigned long)sensors.oled_errors, gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
            link_rssi(), link_client(), link_dropped(), ble_connected(), ota_busy());
 }
 

@@ -84,7 +84,8 @@ it; *What this watches for* lists every check. The tab shows how many parts are 
 | Wheel motor (2204) | Every motor fault with its likely causes, not keeping up with the asked speed, near 2000 rpm |
 | Battery | Not measured in this build: shows tiredness, and flags a low pack from the driver's lockout, a brown-out restart, or a rotor that would not move |
 | Solar panels | Off in this build; when on: clipped at 3.3 V, nothing in bright light, one panel far below the other |
-| Servos, screen, LED, buzzer | What the satellite can tell (pulses on, screen answered at start-up), and what to watch for by eye |
+| Screen (SSD1306) | Answered at start-up, failed or cut-off writes per second (they leave stray dots and lines) |
+| Servos, LED, buzzer | What the satellite can tell (pulses on), and what to watch for by eye |
 | Touch pad (TTP223) | Stuck on for 10 s (touched at power-up, or the toggle jumper) |
 
 The common failure modes behind these checks come from the parts' datasheets and forum reports: MPU-6050 sleep after
@@ -117,7 +118,7 @@ Each session writes to `ground/logs/` (git ignores it):
 
 To see the Health page go red without breaking anything, type in the console `fake break <part>` (and
 `fake fix <part>` or `fake fix all`). Parts: gyro, frozen, saturate, rear, left, right, enc, magnet, weak,
-nomagnet, nft, i2c1, slowbus, oled, brownout, late, wifi, touch.
+nomagnet, nft, i2c1, slowbus, oled, oledbus, brownout, late, wifi, touch.
 
 ## Protocol
 
@@ -132,7 +133,7 @@ Bluetooth LE: the Nordic UART service, advertising as "PatPat".
 - `HEALTH {json}`: once a second with telemetry on. `up` (s), `reset`, `i2c_hz` [bus 0, bus 1], `i2c_clear`,
   `gyro` {ok, raw, same, err, reinit, bias}, `rear` {ok, raw, err}, `front_err` [left, right],
   `enc` {jit, raw, err, status, agc, mag, pp, pp_want}, `drv` {nft, en, fault_rpm}, `core1` {ticks, worst, late},
-  `servo`, `wing_clip`, `oled`, `touch`, `pats`, `wifi` {mode, rssi, client, dropped}, `ble`, `ota`.
+  `servo`, `wing_clip`, `oled`, `oled_err`, `touch`, `pats`, `wifi` {mode, rssi, client, dropped}, `ble`, `ota`.
 - `TEST BEGIN <which>`, then `TEST <name> <PASS|FAIL|WARN|LOOK|SKIP> <detail>` per check, then
   `TEST END pass=N fail=N warn=N look=N`.
 - `EYES <base64>`: the OLED's 1024-byte frame, after `screen on <hz>`.

@@ -202,7 +202,7 @@ class Sat:
                         "mag": 3900 if "magnet" in b else 420 if "weak" in b else 1820, "pp": 7, "pp_want": 7},
                 "drv": {"nft": 0 if "nft" in b else 1, "en": int(self.mode != "idle"), "fault_rpm": 0},
                 "core1": {"ticks": self.ms() * 5, "worst": 260 if "late" in b else 140, "late": 900 if "late" in b else 0},
-                "servo": [1, 1], "wing_clip": [0, 0], "oled": int("oled" not in b), "touch": int("touch" in b),
+                "servo": [1, 1], "wing_clip": [0, 0], "oled": int("oled" not in b), "oled_err": self.ms() // 10 if "oledbus" in b else 0, "touch": int("touch" in b),
                 "pats": 3, "wifi": {"mode": "own network", "rssi": 0, "client": 1, "dropped": 4096 if "wifi" in b else 0},
                 "ble": 0, "ota": 0}
 
@@ -265,7 +265,7 @@ class Sat:
             hz = int(w[2]) if len(w) > 2 else 4
             self.screen_ms = 1000 // max(1, min(12, hz)) if len(w) > 1 and w[1] == "on" else 0
         elif c == "fake" and len(w) > 2 and w[1] in ("break", "fix"):
-            parts = {"gyro", "frozen", "rear", "left", "right", "enc", "magnet", "nft", "i2c1", "oled", "brownout", "weak", "nomagnet",
+            parts = {"gyro", "frozen", "rear", "left", "right", "enc", "magnet", "nft", "i2c1", "oled", "brownout", "weak", "nomagnet", "oledbus",
                      "late", "wifi", "touch", "saturate", "slowbus"}
             if w[2] == "all" and w[1] == "fix":
                 self.broken.clear()

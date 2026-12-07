@@ -70,8 +70,14 @@
 
 sensors_t sensors;
 
+// The SDK's timeout covers the whole transfer, not each byte. A 129-byte OLED page takes 2.9 ms at 400 kHz, so a
+// flat 2 ms cut every page off part-way (stray bytes on the screen: a dotted line). Allow twice the wire time.
+static uint transfer_timeout_us(int n) {
+    return TIMEOUT_US + (uint)((uint64_t)(n + 1) * 9u * 2000000u / I2C0_HZ);
+}
+
 static bool write_bytes(uint8_t addr, const uint8_t *b, int n) {
-    return i2c_write_timeout_us(I2C_BUS, addr, b, n, false, TIMEOUT_US) == n;
+    return i2c_write_timeout_us(I2C_BUS, addr, b, n, false, transfer_timeout_us(n)) == n;
 }
 
 static bool write8(uint8_t addr, uint8_t reg, uint8_t v) {
@@ -122,8 +128,8 @@ int oled_send_page(const uint8_t *frame, int page) {
         uint8_t b[129];
         b[0] = 0x40; // what follows is pixels
         memcpy(b + 1, frame + page * 128, 128);
-        oled_commands(where, 3);
-        write_bytes(ADDR_OLED, b, sizeof b);
+        if (!oled_commands(where, 3)) sensors.oled_errors++;
+        if (!write_bytes(ADDR_OLED, b, sizeof b)) sensors.oled_errors++;
     }
     return (page + 1) % 8;
 }
