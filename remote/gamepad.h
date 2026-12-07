@@ -38,8 +38,23 @@ typedef struct {
 // pairing mode connects automatically, and a paired one reconnects on power-up.
 void gamepad_init(void);
 
+// Start scanning for controllers. Call once Wi-Fi is up (see gamepad.c for why).
+void gamepad_start_scanning(void);
+// Stop scanning (Wi-Fi lost) so the rejoin gets the radio. A connected
+// controller stays connected.
+void gamepad_stop_scanning(void);
+
 // Thread-safe copy of the latest state.
 void gamepad_read(gamepad_t *out);
+
+// Diagnostics: is Bluetooth scanning yet, and how many radio
+// advertisements / inquiry replies it has heard (any device, not just controllers).
+void gamepad_status(bool *bt_ready, uint32_t *heard);
+
+// True while a controller is being connected / set up (up to ~25 s).
+// Wi-Fi join scans steal the shared CYW43 radio and make the Bluetooth
+// handshake time out, so the remote holds off on Wi-Fi joins meanwhile.
+bool gamepad_connecting(void);
 
 // Controller name once connected ("" otherwise).
 const char *gamepad_name(void);

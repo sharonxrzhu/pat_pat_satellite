@@ -246,15 +246,30 @@ static PT_THREAD(thread_link(struct pt *pt)) {
             // radio always awake.
             cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
             printf("Wi-Fi up, IP %s (power-save off)\n", ip4addr_ntoa(netif_ip4_addr(netif_default)));
+            gamepad_start_scanning();   // Bluetooth only after Wi-Fi: they share the radio
         }
-        if (!up && wifi_up) printf("Wi-Fi lost, reconnecting\n");
+        if (!up && wifi_up) {
+            printf("Wi-Fi lost, reconnecting\n");
+            gamepad_stop_scanning();    // give the rejoin the radio
+        }
         wifi_up = up;
         // Watchdog: Wi-Fi says "up" but the satellite hasn't answered for 3 s
         // (e.g. it rebooted; the radio doesn't always notice). Leave and rejoin.
-        if (up && now - connect_started > 6000000 && now - last_tlm_us > 3000000) {
+        // A controller is pairing: don't start Wi-Fi scans/joins (they share the
+        // radio with Bluetooth and make the pairing time out). Resume after.
+        bool bt_busy = gamepad_connecting();
+        static bool was_busy;
+        if (bt_busy != was_busy) {
+            printf("[%llu ms] %s\n", now / 1000, bt_busy ? "controller pairing: Wi-Fi joins paused"
+                                                         : "Wi-Fi joins resumed");
+            if (bt_busy && !up) cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);   // abort a join in progress
+            was_busy = bt_busy;
+        }
+        if (up && !bt_busy && now - connect_started > 6000000 && now - last_tlm_us > 3000000) {
             printf("[%llu ms] no reply from satellite for 3 s: rejoining\n", now / 1000);
             cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
             wifi_up = false;
+            gamepad_stop_scanning();
             connect_started = now - 10000000;   // retry on the next tick
             PT_YIELD_INTERVAL(100000);
             continue;
@@ -262,7 +277,7 @@ static PT_THREAD(thread_link(struct pt *pt)) {
         bool failed = st == CYW43_LINK_FAIL || st == CYW43_LINK_BADAUTH || st == CYW43_LINK_NONET;
         // retry: 3 s after a failed attempt, or 10 s if an attempt seems stuck.
         // (Retrying instantly restarted the scan every 0.4 s and never gave it a chance.)
-        if (!up && (connect_started == 0 || now - connect_started > 10000000 ||
+        if (!up && !bt_busy && (connect_started == 0 || now - connect_started > 10000000 ||
                     (failed && now - connect_started > 3000000))) {
             int rc = cyw43_arch_wifi_connect_async(PP_WIFI_SSID, PP_WIFI_PASSWORD, CYW43_AUTH_WPA2_AES_PSK);
             printf("[%llu ms] connecting to '%s' (rc=%d)\n", now / 1000, PP_WIFI_SSID, rc);
@@ -304,7 +319,11 @@ static PT_THREAD(thread_stats(struct pt *pt)) {
     PT_INTERVAL_INIT();
     while (1) {
         PT_YIELD_INTERVAL(5000000);
-        if (!stat_sent) { printf("waiting for Wi-Fi...\n"); continue; }
+        static bool bt_ready;
+        static uint32_t bt_heard;
+        gamepad_status(&bt_ready, &bt_heard);
+        if (!stat_sent) { printf("waiting for Wi-Fi... (bt=%s heard=%lu)\n",
+                                 bt_ready ? "scanning" : "off (waits for Wi-Fi)", (unsigned long)bt_heard); continue; }
         // percentiles from the 1 ms histogram
         uint32_t p50 = 0, p95 = 0, cum = 0;
         for (int i = 0; i <= 200; i++) {
@@ -312,13 +331,14 @@ static PT_THREAD(thread_stats(struct pt *pt)) {
             if (!p50 && cum * 2 >= stat_acked) p50 = i;
             if (!p95 && cum * 100 >= stat_acked * 95) { p95 = i; break; }
         }
-        printf("stats: sent=%lu acked=%lu loss=%.2f%% rtt mean=%.1fms p50<=%lums p95<=%lums max=%.1fms | sat mode=%s link=%d | pad=%s\n",
+        printf("stats: sent=%lu acked=%lu loss=%.2f%% rtt mean=%.1fms p50<=%lums p95<=%lums max=%.1fms | sat mode=%s link=%d | pad=%s bt=%s heard=%lu\n",
                (unsigned long)stat_sent, (unsigned long)stat_acked,
                100.0 * (stat_sent - stat_acked) / stat_sent,
                stat_acked ? rtt_sum_us / 1000.0 / stat_acked : 0.0,
                (unsigned long)p50 + 1, (unsigned long)p95 + 1, rtt_max_us / 1000.0,
                pp_mode_name(last_tlm.mode), link_ok(time_us_64()),
-               pad.connected ? gamepad_name() : "none");
+               pad.connected ? gamepad_name() : "none",
+               bt_ready ? "scanning" : "off (waits for Wi-Fi)", (unsigned long)bt_heard);
     }
     PT_END(pt);
 }

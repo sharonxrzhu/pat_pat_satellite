@@ -9,6 +9,7 @@
 //                      call motion_update(), send ACKs.
 //   thread_telemetry : every 100 ms, broadcast status to the owner.
 //   thread_status    : every 1 s, print a status line on USB serial.
+//   motion_update()  : motor + MPU6050 + light sensors (motion.c), same 10 ms tick.
 // Core 1: Xinrong's OLED face, touch sensor and arm servos (face.c), ~30 fps.
 //   It only reads patpat_get_snapshot() and never touches Wi-Fi or the CYW43 LED.
 #include <stdio.h>
@@ -74,12 +75,19 @@ static void cmd_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     if (!queue_try_add(&rx_q, &it)) rx_bad_decode++;   // queue full: drop
 }
 
+// An accelerometer jolt counts as a pat too (the proposal's "pat = jolt").
+static bool bumped_recently(uint64_t now_us) {
+    motion_status_t ms;
+    motion_get_status(&ms);
+    return ms.bumps && (uint32_t)(now_us / 1000) - ms.last_bump_ms < 600;
+}
+
 static void send_tlm(const ip_addr_t *to, uint32_t ack_seq, pp_result_t res, uint64_t now) {
     pp_tlm_msg_t t = {
         .mode = ctl.mode, .session = ctl.owner, .ack_seq = ack_seq,
         .rate = ctl.rate_cdps, .result = res,
         .flags = (ctl_link_ok(&ctl, now) ? PP_FLAG_LINK_OK : 0) | (ctl.fault ? PP_FLAG_FAULT : 0)
-               | (face_patted_recently((uint32_t)(now / 1000)) ? PP_FLAG_PATTED : 0),
+               | (face_patted_recently((uint32_t)(now / 1000)) || bumped_recently(now) ? PP_FLAG_PATTED : 0),
     };
     cyw43_arch_lwip_begin();
     struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, PP_TLM_LEN, PBUF_RAM);
@@ -96,6 +104,7 @@ static int start_access_point(void) {
         printf("cyw43 init failed\n");
         return 1;
     }
+    cyw43_wifi_ap_set_channel(&cyw43_state, PP_WIFI_CHANNEL);   // before enabling the AP
     cyw43_arch_enable_ap_mode(PP_WIFI_SSID, PP_WIFI_PASSWORD, CYW43_AUTH_WPA2_AES_PSK);
 
     static dhcp_server_t dhcp;
@@ -112,7 +121,8 @@ static int start_access_point(void) {
     cyw43_arch_lwip_end();
 
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);   // onboard LED = AP up
-    printf("AP '%s' up at %s, listening on UDP %d\n", PP_WIFI_SSID, PP_SAT_IP, PP_CMD_PORT);
+    printf("AP '%s' up at %s on channel %d, listening on UDP %d\n", PP_WIFI_SSID, PP_SAT_IP,
+           PP_WIFI_CHANNEL, PP_CMD_PORT);
     return 0;
 }
 
@@ -142,6 +152,8 @@ static PT_THREAD(thread_control(struct pt *pt)) {
         ctl_set_fault(&ctl, motion_fault());
         ctl_tick(&ctl, now);
         motion_update(ctl.mode, ctl.rate_cdps);
+        motion_status_t ms;
+        motion_get_status(&ms);
 
         if (ctl.mode != last_mode) {
             printf("[%8llu ms] mode -> %s\n", now / 1000, pp_mode_name(ctl.mode));
@@ -154,6 +166,12 @@ static PT_THREAD(thread_control(struct pt *pt)) {
         snap.last_command_ms = (uint32_t)(ctl.last_rx_us / 1000);
         snap.link_ok = ctl_link_ok(&ctl, now);
         snap.fault = ctl.fault;
+        snap.measured_rate_cdps = (int16_t)(ms.rate_dps * 100.0f);
+        snap.sun = (uint8_t)ms.sun;
+        snap.sun_err_pct = (int8_t)(ms.sun_err * 100.0f);
+        snap.light_pct = (uint8_t)(ms.light_level > 1.0f ? 100 : ms.light_level * 100.0f);
+        snap.energy = (uint8_t)ms.energy;
+        snap.last_bump_ms = ms.bumps ? ms.last_bump_ms : 0;
         critical_section_exit(&snap_lock);
 
         PT_YIELD_INTERVAL(PP_CONTROL_PERIOD_US);
@@ -178,12 +196,19 @@ static PT_THREAD(thread_status(struct pt *pt)) {
     PT_INTERVAL_INIT();
     while (1) {
         uint64_t now = time_us_64();
+        motion_status_t ms;
+        motion_get_status(&ms);
         printf("status: mode=%s rate=%d link=%d owner=%08lx ok=%lu rejected=%lu bad=%lu gaps=%lu"
                " | oled=%d pats=%lu\n",
                pp_mode_name(ctl.mode), ctl.rate_cdps, ctl_link_ok(&ctl, now),
                (unsigned long)ctl.owner, (unsigned long)ctl.rx_ok,
                (unsigned long)ctl.rx_rejected, (unsigned long)rx_bad_decode,
                (unsigned long)ctl.seq_gaps, face_oled_ok(), (unsigned long)face_pat_count());
+        printf("motion: imu=%d gz=%+.1f target=%+.1f duty=%d yaw=%.0f | light=%d lux=%.0f peak=%.0f"
+               " sun=%s | E=%.0f bumps=%lu%s%s\n",
+               ms.imu_ok, ms.rate_dps, ms.target_dps, ms.duty, ms.yaw_deg,
+               ms.light_ok, ms.lux, ms.peak_lux, motion_sun_name(ms.sun), ms.energy,
+               (unsigned long)ms.bumps, ms.fault ? " FAULT " : "", ms.fault ? ms.fault_why : "");
         PT_YIELD_INTERVAL(1000000);
     }
     PT_END(pt);

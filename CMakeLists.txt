@@ -35,7 +35,11 @@ add_executable(patpat_satellite
     satellite/main.c
     satellite/control.c
     satellite/face.c                 # Xinrong: OLED face, touch, servos (core 1)
-    satellite/motion_mock.c          # <- replace with Nina's motion code
+    satellite/motion.c               # turntable: speed loop, sun tracking, safety
+    satellite/motor.c                # TB6612FNG
+    satellite/imu.c                  # MPU6050 on I2C1
+    satellite/light.c                # BH1750 light sensor on I2C1
+    # satellite/motion_mock.c        # LED stand-in: swap for the four lines above
     satellite/dhcpserver/dhcpserver.c
     common/protocol.c
 )
@@ -43,10 +47,23 @@ target_include_directories(patpat_satellite PRIVATE
     ${COMMON} satellite satellite/dhcpserver)
 target_link_libraries(patpat_satellite
     pico_cyw43_arch_lwip_threadsafe_background
-    pico_stdlib pico_sync pico_multicore hardware_sync hardware_pwm hardware_i2c)
+    pico_stdlib pico_sync pico_multicore hardware_sync hardware_pwm hardware_i2c hardware_adc)
 pico_enable_stdio_usb(patpat_satellite 1)
 pico_enable_stdio_uart(patpat_satellite 0)
 pico_add_extra_outputs(patpat_satellite)
+
+# ---------------- motion hardware bench test (no Wi-Fi, no face) ----------------
+# Flash this FIRST when the motor / MPU6050 / light sensors are wired; it prints
+# every sensor and lets you drive the motor from the serial monitor.
+add_executable(satellite_hwtest
+    satellite/hwtest.c satellite/motion.c satellite/motor.c satellite/imu.c
+    satellite/light.c common/protocol.c)
+target_include_directories(satellite_hwtest PRIVATE ${COMMON} satellite)
+target_link_libraries(satellite_hwtest
+    pico_stdlib hardware_pwm hardware_i2c hardware_adc)
+pico_enable_stdio_usb(satellite_hwtest 1)
+pico_enable_stdio_uart(satellite_hwtest 0)
+pico_add_extra_outputs(satellite_hwtest)
 
 # ---------------- remote: Bluetooth controller -> Wi-Fi bridge ----------------
 include(cmake/bluepad32.cmake)

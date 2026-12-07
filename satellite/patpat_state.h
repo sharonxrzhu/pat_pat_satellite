@@ -15,6 +15,13 @@ typedef struct {
     uint32_t  last_command_ms;    // ms since boot of last accepted packet
     bool      link_ok;            // remote heard within the last 0.5 s
     bool      fault;
+    // from motion.c (turntable)
+    int16_t   measured_rate_cdps; // gyro, + = clockwise (0 if no IMU)
+    uint8_t   sun;                // sun_state_t: SUN_OFF/SWEEP/TRACK/HOLD/ECLIPSE
+    int8_t    sun_err_pct;        // -100..100, + = light is to the clockwise side
+    uint8_t   light_pct;          // 0..100 average light
+    uint8_t   energy;             // 0..100 virtual battery
+    uint32_t  last_bump_ms;       // last accelerometer jolt (0 = never)
 } patpat_snapshot_t;
 
 // Thread/core safe copy of the latest state (updated every 10 ms).

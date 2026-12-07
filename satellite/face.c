@@ -21,6 +21,7 @@
 
 #include "pico/stdlib.h"
 #include "hardware/i2c.h"
+#include "motion.h"          // SUN_* states for AUTO faces
 #include "hardware/pwm.h"
 #include "hardware/clocks.h"
 
@@ -446,6 +447,13 @@ void face_step(uint32_t now) {
     bool turning = s.mode == MODE_MANUAL || s.mode == MODE_NUDGE;
     bool worried = s.fault || s.mode == MODE_SAFE;
     bool sleepy  = !s.link_ok && s.mode == MODE_IDLE;     // no remote connected
+    // Turntable / sun tracker moods (proposal's mood table)
+    bool dizzy   = s.last_bump_ms != 0 && now - s.last_bump_ms < 1200;   // knocked
+    bool autom   = s.mode == MODE_AUTO;
+    bool basking = autom && s.sun == SUN_HOLD;            // facing the light: happy squint
+    bool eclipse = autom && s.sun == SUN_ECLIPSE;         // dark: sleep
+    bool seeking = autom && (s.sun == SUN_SWEEP || s.sun == SUN_TRACK);
+    bool hungry  = s.energy < 20;                         // virtual battery low
 
     if (!reaction_active && turning) {
         // Look the way it is turning: + rate = clockwise = look right.
@@ -454,6 +462,13 @@ void face_step(uint32_t now) {
         if (x > 43) x = 43;
         target_x_fp = x << 8;
         target_y_fp = 40 << 8;
+    } else if (!reaction_active && seeking && s.sun == SUN_TRACK) {
+        // Look toward the light it is chasing (+ error = light to the clockwise side).
+        int x = 23 + (int)s.sun_err_pct * 20 / 100;
+        if (x < 3) x = 3;
+        if (x > 43) x = 43;
+        target_x_fp = x << 8;
+        target_y_fp = 32 << 8;
     } else if (!reaction_active && deadline_reached(now, next_gaze)) {
         // Idle mode: choose any valid point on the screen. In AUTO, scan faster.
         target_x_fp = (int)random_between(3, 41) << 8;
@@ -525,11 +540,16 @@ void face_step(uint32_t now) {
         static const int8_t bounce_pattern[] = {0, -2, -4, -2, 0, 1, 0, -1};
         int sway = (int)s.target_rate_cdps * 12 / PP_MAX_RATE_CDPS;   // glance with each step
         draw_happy_roboeyes(left_x + sway, center_y, bounce_pattern[(now / 55u) % 8u]);
-    } else if (worried) {
+    } else if (worried || dizzy) {
         draw_confused_roboeyes(left_x, center_y);
-    } else if (sleepy) {
+    } else if (basking) {
+        static const int8_t bask[] = {0, 0, -1, -1, 0, 0, 1, 1};
+        draw_happy_roboeyes(left_x, center_y, bask[(now / 150u) % 8u]);
+    } else if (sleepy || eclipse) {
         int droop = (now / 600u) % 2u;
         draw_roboeyes(left_x, center_y + 3 + droop, 10, 10);
+    } else if (hungry) {
+        draw_roboeyes(left_x, center_y + 3, 16, 16);      // half-closed, tired
     } else {
         draw_roboeyes(left_x, center_y, left_height, right_height);
     }

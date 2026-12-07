@@ -12,6 +12,6 @@
 #define CONFIG_TARGET_PICO_W
 
 // 1 = errors only, 2 = info (connect / disconnect messages)
-#define CONFIG_BLUEPAD32_LOG_LEVEL 2
+#define CONFIG_BLUEPAD32_LOG_LEVEL 1   // errors only (2 = info: "BLE scan -> 1", "Device found" ...)
 
 #endif

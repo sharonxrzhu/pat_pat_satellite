@@ -40,3 +40,9 @@ void motion_update(pp_mode_t mode, int16_t rate) {
 }
 
 bool motion_fault(void) { return false; }
+
+// Stubs so main.c builds against the mock too.
+void motion_get_status(motion_status_t *out) {
+    *out = (motion_status_t){ .energy = 100, .sun = SUN_OFF };
+}
+const char *motion_sun_name(sun_state_t s) { (void)s; return "-"; }
