@@ -68,7 +68,7 @@
 #define ADDR_BH_FRONT_LEFT 0x5C  // on I2C1
 
 // --- Signs. Check each one on the bench (README "Bring-up"), then flip what is wrong --------------
-#define SUN_SIGN 1.0f   // +1 if a torch on the sensor called left reads a positive sun error
+#define SUN_SIGN 1.0f   // +1 if a torch on the sensor called left reads a positive sun error (checked 2026-12-07: +1)
 #define GYRO_SIGN -1.0f // +1 if turning the satellite anticlockwise from above reads positive. Measured 2026-12-07:
                         // clockwise read positive on this satellite, so -1
 #define GYRO_SCALE 1.0764f // full hand turns against a marker read 335.3 and 333.6 deg for 360: this gyro reads 7 % low

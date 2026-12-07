@@ -241,7 +241,8 @@ thing, so a failure points at one cause.
      (this satellite: −1, and `GYRO_SCALE` 1.0764 from full turns against a marker).
    - Turn the wheel anticlockwise from above by hand: the wheel rpm should read positive, otherwise flip
      `WHEEL_SIGN` (this satellite: −1).
-   - Torch on the left sensor: sun error should be positive, otherwise flip `SUN_SIGN`.
+   - Torch on the left sensor: sun error should be positive, otherwise flip `SUN_SIGN`
+     (this satellite: +1, checked with a torch on each sensor).
 4. **Battery on, satellite resting.** `status` should read the true pack voltage (check with a multimeter).
 5. **Motor, satellite held still.** `wheel 300`. It should twitch, then spin. `status` should say 7 pole
    pairs. `wheel 300` should spin the wheel anticlockwise from above (positive is anticlockwise everywhere). Look at `worst` in the motor loop line:

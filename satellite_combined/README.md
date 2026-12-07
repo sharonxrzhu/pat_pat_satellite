@@ -60,8 +60,12 @@ and `cmd`, `status`, the log), and `turn`.
 
 Also checked by hand: the wheel encoder counted 4109 for one turn (4096 is exact; stopped about 1° past the
 mark), smoothly, with the magnet's field even all the way round (2056–2141, so it is centred) and AGC 69–85 of 128.
-Gyro at rest: 0.03 °/s noise, 0.01° drift in 5 s. Not checked yet: `SUN_SIGN` (torch on each sensor), the wheel
-under power and the wings (battery was charging).
+Gyro at rest: 0.03 °/s noise, 0.01° drift in 5 s.
+
+Light sensors, torch on each with the other two covered: left read ~11000 lux (others 0), right ~20000 (left 13,
+rear 0), rear ~10000 (fronts 0), so each address is on the side the code expects. Room light read 17/60/97. A
+light on the left gives a sun error of about +45° (turn anticlockwise, towards it) and on the right about −45°,
+so `SUN_SIGN` stays **+1**. Not checked yet: the wheel under power and the wings (battery was charging).
 
 **OLED line fixed.** Each 129-byte screen page takes 2.9 ms at 400 kHz but I2C0 writes were cut off at 2 ms, so
 every page was aborted part-way and left a dotted line on the screen. Writes now get twice their wire time:
