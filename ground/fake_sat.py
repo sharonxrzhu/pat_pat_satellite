@@ -494,10 +494,10 @@ class Sat:
                   [("id.signs", "WARN", "`cal` has not been run: using config.h's signs; a wrong sign spoils the answer")]) + ID_TESTS[arg]
         if arg == "inertia":
             self.j_body = 5.195e-3
-            extra = ["ID inertia: J_body 5.2e-03 kg m^2, config.h has 5.21e-03. Suggest: #define BODY_INERTIA 5.2e-3f"]
+            extra = ["ID inertia: J_body 5.2e-03 kg m^2, config.h has 5.27e-03. Suggest: #define BODY_INERTIA 5.2e-3f"]
         else:
             self.drag_nm = 4.0e-3
-            extra = ["ID drag: stand bearing 4.02 mN m constant + 0.81 mN m per rad/s, with J_body 5.21e-03 kg m^2 (config.h)."]
+            extra = ["ID drag: stand bearing 4.02 mN m constant + 0.81 mN m per rad/s, with J_body 5.27e-03 kg m^2 (config.h)."]
         self.mode = "id"
         self.run_checks(f"id_{arg}", picked, f"ID {arg.upper()} RESULTS", out, extra)
         self.mode = "idle"

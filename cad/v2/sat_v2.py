@@ -1,0 +1,568 @@
+"""Pat Pat v2: a 1U CubeSat shape scaled 1.5x (150 mm cube, wheel included), redesigned from the v1 lessons (2026-12-07).
+
+Run:  uv run --with build123d==0.14.0 --with trimesh python cad/v2/sat_v2.py [outdir]
+      -> <outdir>/<part>.step, .stl (print orientation) and studio/<part>.stl (assembly coordinates)
+
+Everything here is in Studio's assembly coordinates: x right, y up, z towards the front (the face). The stand, axle,
+bearings, GY-271 carrier and its magnet keep v1's heights (base top at y 67), so those parts are reused unchanged.
+
+What changed from v1, and why (see V2_REPORT.md for the full list):
+  * 150 mm cube so two 400-point half breadboards sit side by side in the top drawer, with 45-50 mm above them for
+    jumper wires; the power drawer has 45 mm of height (v1: about 30).
+  * The top (deck + wheel + motor + encoder) lifts off as one module after 4 screws from the top corners. The top drawer
+    stays in, and its breadboards are open from above. The front panel slides out upward once the top is off.
+  * Every printed part prints flat, with no supports. Side walls are one piece each: wall, corner rails, drawer
+    grooves and servo mount, printed on their outer face.
+  * Drawers have 0.5 mm clearance per side (v1 0.15-0.2, too tight) and lead-in chamfers. Printed rods/pins have
+    0.3 mm diametral clearance.
+  * Captive nut slots are 6.0 x 3.0 mm (M3 nut 5.5 x 2.4) with a chamfered mouth, all opening towards the inside of
+    the body where a finger reaches, and all print without supports (open upward or a 3 mm bridge).
+  * No front "ear" sun sensors (their seat slot weakened the v1 front legs). Two BH1750s per wing on a sensor head,
+    and the rear one on the top drawer, every BH1750 held by M2 screws through its own two 3 mm holes.
+  * The buck converter is centred in the power drawer with ~20 mm free at both terminal ends for its wires.
+"""
+import math
+import sys
+from pathlib import Path
+
+from build123d import (Align, Axis, Box, Cone, Cylinder, Plane, Polygon, Pos, Rot, Vector, chamfer, export_step, export_stl,
+                       extrude, fillet, mirror)
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+# ---------------------------------------------------------------- overall sizes (mm)
+E = 75.0                      # outer faces: x, z in [-75, 75]
+Y0, Y1 = 61.0, 211.0          # body bottom and top (150)
+BASE_TOP = 67.0               # base ring y 61-67, same top as v1, so the bearing stack is unchanged
+SIDE_TOP = 180.0              # side walls y 67-180
+DECK_TOP = 185.0              # deck y 180-185, its hub 185-189 (motor seat), walls to 211
+HUB_TOP = 189.0
+COL = 12.5                    # corner rails: 8.5 mm on the 1U datasheet x 1.5
+COL_IN = E - COL              # 62.5
+COL_C = E - COL / 2           # 68.75, the corner screws' axis
+WALL_T = 4.0                  # side walls x 71-75
+WALL_IN = E - WALL_T
+REC = 1.5                     # front panel, drawer plates and top walls are 1.5 mm back from the rails
+EDGE_R = 2.0
+
+M3, M3_HEAD, M3_CSK = 1.7, 3.3, 3.2    # clearance radius, socket head counterbore radius, countersink radius
+NUT_W, NUT_T, NUT_MOUTH = 6.0, 3.0, 0.6
+M2_PILOT, M2_CLEAR = 0.8, 1.15
+FIT_SLIDE = 0.5               # drawers, each side
+FIT_PANEL = 0.3               # front panel in its grooves
+
+# drawer grooves on the side walls (each drawer floor is 3 mm thick)
+FLOOR_T = 3.0
+POWER_FLOOR = 70.0            # power drawer floor y 70-73
+TOP_FLOOR = 118.0             # top drawer floor y 118-121
+RIB_IN = 58.0                 # ribs reach in to |x| 58; the floor edge runs in the groove to |x| 62
+FLOOR_HALF = COL_IN - FIT_SLIDE   # 62.0: floors and rear plates pass between the rear rails
+DRAWER_FRONT = 40.0           # floors end here; the front bay (z 40-70) carries wires, OLED and switch
+DRAWER_REAR = -E + REC        # rear plates' outer face, z -73.5
+PLATE_T = 3.5
+SPLIT_Y = 117.9               # the two rear plates meet here
+TAB_W = 10.0
+TAB_WEDGE = 4.6               # the wedge under each drawer tab (the rails' rebates are cut long enough for it)
+POWER_TAB_Y, TOP_TAB_Y = 95.0, 152.0
+
+# front panel
+PANEL_Z0, PANEL_Z1 = E - REC - 3.5, E - REC      # z 70-73.5
+PANEL_X = COL_IN + 2.0                            # 64.5: runs 2 mm into a groove in each front rail
+PANEL_TOP = SIDE_TOP + 1.7                        # and 1.7 mm up into a groove under the deck
+
+# wheel stack (v1 heights + 34): motor seat 189, flywheel 187-201, AS5600 PCB top 183.2
+DY_WHEEL = 34.0
+ENC_HOLE = 8.03
+ENC_GAP = 1.8
+RECESS_R = 18.0
+
+# solar array drive
+SERVO_Y = 172.0               # shaft axis: above the breadboards' wires (servo case y 166-178)
+SERVO_Z0, SERVO_Z1 = -17.1, 6.3
+SERVO_TAB_X = E - 8.54
+SERVO_TAB_Z = (8.71, -19.57)
+WIRE_HOLE = (SERVO_Y - 12.5, -2.0, 4.0)
+DX_WING, DY_WING = 15.0, SERVO_Y - 126.5          # v1 wing moved out to the new wall and up to the new axis
+
+# BH1750 (GY-302) from the Studio model: header at +z 8.1, two 3 mm holes at x +/-4.5, z -6.78; PCB underside 8.8 above
+# the pin tips (the part origin)
+BH_HOLES = ((-4.5, -6.78), (4.5, -6.78))
+BH_PCB = 8.8
+BH_W, BH_L = 14.1, 18.8
+HEAD_TILT, HEAD_CANT = 20.0, 15.0                 # wing sun sensors: up/down about the hinge, in/out (firmware config.h too)
+
+
+# ---------------------------------------------------------------- helpers
+def box(x0, x1, y0, y1, z0, z1):
+    x0, x1 = sorted((x0, x1)); y0, y1 = sorted((y0, y1)); z0, z1 = sorted((z0, z1))
+    return Pos((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2) * Box(x1 - x0, y1 - y0, z1 - z0)
+
+
+def rod(a, b, r):
+    a, b = Vector(*a), Vector(*b)
+    d = b - a
+    return Plane(origin=a, z_dir=d.normalized()) * Cylinder(r, d.length, align=(Align.CENTER, Align.CENTER, Align.MIN))
+
+
+def cyl_y(x, z, y0, y1, r):
+    return rod((x, y0, z), (x, y1, z), r)
+
+
+def cone(a, b, r0, r1):
+    a, b = Vector(*a), Vector(*b)
+    d = b - a
+    return Plane(origin=a, z_dir=d.normalized()) * Cone(r0, r1, d.length, align=(Align.CENTER, Align.CENTER, Align.MIN))
+
+
+def csk(p, inward, length):
+    """Countersunk M3 from point p on an outer face, going along `inward` for `length`."""
+    p, n = Vector(*p), Vector(*inward).normalized()
+    return rod(p - n, p + n * length, M3) + cone(p - n * 0.01, p + n * M3_CSK, M3_CSK, 0.01)
+
+
+def nut_slot(c, axis, entry, length):
+    """M3 captive nut slot centred on c (the screw axis passes through c along `axis`), open towards `entry` for `length`
+    (from c to the face it opens on). The far end stops 3 mm past the axis, so a pushed-in nut ends up centred."""
+    c, ax, en = Vector(*c), Vector(*axis).normalized(), Vector(*entry).normalized()
+    pl = Plane(origin=c, x_dir=en, z_dir=ax)
+    s = pl * Pos((length - 3.0) / 2, 0, 0) * Box(length + 3.0, NUT_W, NUT_T)
+    mouth = pl * Pos(length, 0, 0) * Rot(0, 0, 45) * Box(NUT_W * 0.75, NUT_W * 0.75, NUT_T)   # chamfered mouth
+    return s + (mouth & (pl * Pos(length - 0.01 + NUT_MOUTH / 2, 0, 0) * Box(NUT_MOUTH * 2, NUT_W + 2 * NUT_MOUTH, NUT_T)))
+
+
+def signs():
+    return (-1, 1)
+
+
+def corners():
+    return [(sx, sz) for sx in signs() for sz in signs()]
+
+
+def outline():
+    """The 150 mm cube with every edge rounded r 2, which the outer parts are trimmed to."""
+    return fillet(box(-E, E, Y0, Y1, -E, E).edges(), EDGE_R)
+
+
+def rounded_slot(cx, cy, z0, z1, w, h, r):
+    """A rounded rectangle through z (centre cx, cy)."""
+    b = box(cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2, z0, z1)
+    return fillet(b.edges().filter_by(Axis.Z), min(r, w / 2 - 0.01, h / 2 - 0.01))
+
+
+def from_v1(shape):
+    """v1 CAD (z up, from satellite.py/frame.py) into Studio coordinates."""
+    return Rot(-90, 0, 0) * shape
+
+
+# ---------------------------------------------------------------- base
+HUB_R, GUSSET_R, GUSSET_H = 17.0, 36.0, 14.0
+BEAR_D, LOW_TOP, UP_BOT = 22.25, 43.0, 53.0      # 608 seats (v1 22.15 printed tight), lower bearing top, upper bearing bottom
+CAR_X, CAR_Z, CAR_R, CAR_Y0, CAR_EAR_X, CAR_EAR_Z, CAR_SCREW_X = 11.4, 11.6, 3.8, 60.0, 16.7, 3.0, 14.1
+ENC2_X, ENC2_Z, ENC2_PCB = 11.65, 11.85, 64.1
+GROOVE = (4.5, 65.4, 11.0, 66.0)                 # GY-271 wires: half width, floor, z start, z end (into the front bay)
+
+
+def rrect_y(hx, hz, r, y0, y1):
+    b = box(-hx, hx, y0, y1, -hz, hz)
+    return fillet(b.edges().filter_by(Axis.Y), r)
+
+
+def base():
+    """Bottom ring: a 6 mm plate the side walls stand on, with v1's bearing cartridge underneath (two 608s on the fixed axle,
+    the GY-271 carrier well above the upper one) and four windows to save weight. Four M3 x 25 countersunk from below go up
+    into the corner rails. Print upside down? No: print it as it sits, the cartridge and gussets hang below the plate, so
+    print it FLIPPED (top face on the bed): the cartridge and gussets then stand up, and only the countersinks face up."""
+    b = box(-E, E, Y0, BASE_TOP, -E, E)
+    for sx, sz in corners():                                          # windows between the arms of the cross and the rim
+        b -= Pos(sx * 42.0, 0, sz * 42.0) * fillet(box(-17, 17, Y0 - 1, BASE_TOP + 1, -17, 17).edges().filter_by(Axis.Y), 6.0)
+    b += cyl_y(0, 0, 34.0, Y0 + 0.01, HUB_R)
+    for t in signs():
+        for axis in "xz":
+            pts = [(t * (HUB_R - 1), Y0 + 0.01), (t * GUSSET_R, Y0 + 0.01), (t * (HUB_R - 1), Y0 - GUSSET_H)]
+            web = Pos(0, 0, -2.0) * extrude(Plane.XY * Polygon(*pts, align=None), 4.0)
+            b += web if axis == "x" else Rot(0, -90, 0) * web
+    b -= cyl_y(0, 0, 33.0, LOW_TOP, BEAR_D / 2)
+    b -= cyl_y(0, 0, LOW_TOP - 0.1, UP_BOT + 0.1, 6.5)
+    b -= cyl_y(0, 0, UP_BOT, BASE_TOP + 1, BEAR_D / 2)
+    b -= rrect_y(ENC2_X, ENC2_Z, 2.5, ENC2_PCB, BASE_TOP + 1)
+    b -= rrect_y(CAR_X + 0.2, CAR_Z + 0.2, CAR_R + 0.2, CAR_Y0, ENC2_PCB + 0.1)
+    for t in signs():
+        b -= box(t * CAR_X, t * (CAR_EAR_X + 0.2), CAR_Y0, BASE_TOP + 1, -CAR_EAR_Z - 0.2, CAR_EAR_Z + 0.2)
+        b -= cyl_y(t * CAR_SCREW_X, 0, CAR_Y0 - 5.0, CAR_Y0 + 0.1, M2_PILOT)
+    w, floor, z0, z1 = GROOVE
+    b -= box(-w, w, floor, BASE_TOP + 1, z0, z1)
+    for sx, sz in corners():
+        b -= csk((sx * COL_C, Y0, sz * COL_C), (0, 1, 0), 8.0)
+    return b & outline()
+
+
+# ---------------------------------------------------------------- side walls
+def groove(floor_y):
+    """Lower rib, back filler and upper rib for one drawer floor: the floor (3 mm) runs in a 4 mm groove, 0.5 mm free above,
+    below and at its edge. Ribs run from the rear face to the front rail, with a 45-degree lead-in at the rear."""
+    lo, hi = floor_y - FIT_SLIDE, floor_y + FLOOR_T + FIT_SLIDE
+    z0, z1 = DRAWER_REAR + PLATE_T + 0.3, COL_IN + 0.01          # ribs stop at the rear plates' inner face
+    g = box(RIB_IN, WALL_IN + 0.01, max(lo - 3.0, BASE_TOP), lo, z0, z1) + box(RIB_IN, WALL_IN + 0.01, hi, hi + 3.0, z0, z1)
+    g += box(COL_IN, WALL_IN + 0.01, lo - 0.01, hi + 0.01, -COL_IN, z1)
+    lead = Pos(RIB_IN, (lo + hi) / 2, z0) * Rot(0, 45, 0) * Box(3.0, hi - lo + 6.02, 3.0)
+    g -= lead
+    g += box(RIB_IN, COL_IN, lo - 0.01, hi + 0.01, DRAWER_FRONT + 0.4, DRAWER_FRONT + 3.0)   # front stop
+    return g
+
+
+def side_right():
+    """Right side wall in one piece: the 4 mm wall, both corner rails, both drawer grooves, the wing servo's window and tab
+    bosses, and the nut slots for every screw that meets it. Print it on its outer face: everything else stands up from
+    the bed, the nut slots open upward or as a 3 mm bridge, no supports.
+
+    Screws into it: 2 from the base (M3 x 25, nuts at y 84), 2 from the top module (M3 x 20, nuts at y 169), and one
+    drawer screw per drawer into the right rear rail (M3 x 10, nuts behind the rear plate tabs)."""
+    w = box(WALL_IN, E, BASE_TOP, SIDE_TOP, -E, E)
+    for sz in signs():
+        w += box(COL_IN, E, BASE_TOP, SIDE_TOP, sz * COL_IN, sz * E)
+    w += groove(POWER_FLOOR) + groove(TOP_FLOOR)
+    # front panel groove in the front rail, open at the top
+    w -= box(COL_IN - 0.01, PANEL_X + FIT_PANEL, BASE_TOP - 0.01, SIDE_TOP + 0.01, PANEL_Z0 - FIT_PANEL, PANEL_Z1 + FIT_PANEL)
+    # corner screws: from below and from above, nuts slide in from the rail's inner (z) face
+    for sz in signs():
+        for y in (84.0, 169.0):
+            c = (COL_C, y, sz * COL_C)
+            w -= nut_slot(c, (0, 1, 0), (0, 0, -sz), COL / 2)
+        w -= cyl_y(COL_C, sz * COL_C, BASE_TOP - 1, 90.0, M3)
+        w -= cyl_y(COL_C, sz * COL_C, 163.0, SIDE_TOP + 1, M3)
+    # drawer plate tabs: a rebate in the rear rail, the screw along z, nut from the rail's inner (x) face
+    for y in (POWER_TAB_Y, TOP_TAB_Y):
+        w -= box(COL_IN - 0.01, COL_IN + 4.3, y - TAB_W / 2 - TAB_WEDGE - 0.3, y + TAB_W / 2 + 0.3, -E - 1, DRAWER_REAR + PLATE_T + 0.3)
+        w -= rod((COL_IN + 2.0, y, -E - 1), (COL_IN + 2.0, y, -COL_IN + 0.5), M3)
+        w -= nut_slot((COL_IN + 2.0, y, -66.0), (0, 0, 1), (-1, 0, 0), 2.0)
+    # wing servo: case through the wall, case top flush with the outer face; tabs on two bosses inside
+    hw = 6.1 + 0.3
+    w -= box(WALL_IN - 1, E + 1, SERVO_Y - hw, SERVO_Y + hw, SERVO_Z0 - 0.3, SERVO_Z1 + 0.3)
+    for z in SERVO_TAB_Z:
+        w += box(SERVO_TAB_X, WALL_IN + 0.01, SERVO_Y - 5.0, SERVO_Y + 5.0, z - 3.5, z + 3.5)
+        w -= rod((SERVO_TAB_X - 1, SERVO_Y, z), (WALL_IN - 0.5, SERVO_Y, z), M2_PILOT)
+    w -= box(SERVO_TAB_X - 1, WALL_IN, SERVO_Y - hw, SERVO_Y + hw, SERVO_Z0 - 0.3, SERVO_Z1 + 0.3)
+    wy, wz, wr = WIRE_HOLE
+    w -= rod((WALL_IN - 1, wy, wz), (E + 1, wy, wz), wr)
+    # outer face: a shallow line where each rail meets the wall, as on a real 1U
+    for sz in signs():
+        w -= box(E - 0.6, E + 1, BASE_TOP - 1, SIDE_TOP + 1, sz * (COL_IN - 0.5), sz * (COL_IN + 0.5))
+    return w & outline()
+
+
+def side_left():
+    return mirror(side_right(), about=Plane.YZ)
+
+
+# ---------------------------------------------------------------- top module
+def top_module():
+    """The lift-off top: deck, the motor hub, the AS5600 under it, and an open wall round the wheel. Four M3 x 20 socket
+    screws go down through its corner rails into the side walls; take them out and the whole top, wheel and all, lifts
+    off with its motor and encoder leads (give them 250 mm of slack, or unplug them). The top drawer stays in and its
+    breadboards are open from above. Print it deck down: walls, rails and hub stand up; the AS5600 recess under the hub
+    is a 36 mm round bridge (with 0.2 mm sacrificial skins over its holes), and the front panel groove a 4 mm one. No supports."""
+    t = box(-E, E, SIDE_TOP, DECK_TOP, -E, E)
+    for sx, sz in corners():
+        t += box(sx * COL_IN, sx * E, DECK_TOP - 0.01, Y1, sz * COL_IN, sz * E)
+    for s in signs():
+        t += box(s * (E - REC - WALL_T), s * (E - REC), DECK_TOP - 0.01, Y1, -COL_IN - 0.01, COL_IN + 0.01)
+        t += box(-COL_IN - 0.01, COL_IN + 0.01, DECK_TOP - 0.01, Y1, s * (E - REC - WALL_T), s * (E - REC))
+    # vents: 5 mm vertical slots show the wheel turning (5 mm bridges at the top)
+    for k in range(-5, 6):
+        u = k * 10.0
+        for s in signs():
+            t -= box(s * (E - REC - WALL_T - 1), s * (E - REC + 1), 192.0, 205.0, u - 2.5, u + 2.5)
+            t -= box(u - 2.5, u + 2.5, 192.0, 205.0, s * (E - REC - WALL_T - 1), s * (E - REC + 1))
+    # hub: v1's motor seat, raised 4 mm over the deck, with the AS5600 in a recess underneath
+    t += cyl_y(0, 0, DECK_TOP - 0.01, HUB_TOP, 22.0)
+    t -= cyl_y(0, 0, SIDE_TOP - 1, HUB_TOP - 4.0, RECESS_R)
+    t -= cyl_y(0, 0, SIDE_TOP - 1, HUB_TOP + 1, 3.6)                       # the encoder sees the magnet through this
+    for sx, sz in corners():                                                # lighten the deck clear of the hub and corner screws
+        t -= Pos(sx * 42.0, 0, sz * 42.0) * fillet(box(-15, 15, SIDE_TOP - 1, DECK_TOP + 1, -15, 15).edges().filter_by(Axis.Y), 6.0)
+    for x, z in ((6, 0), (-6, 0), (0, 6), (0, -6)):                          # motor M2 x 5, heads up in counterbores
+        t -= cyl_y(x, z, SIDE_TOP - 1, HUB_TOP + 1, M2_CLEAR)
+        t -= cyl_y(x, z, SIDE_TOP - 1, HUB_TOP - 2.3, 2.05)
+    for sx, sz in corners():
+        t -= cyl_y(sx * ENC_HOLE, sz * ENC_HOLE, HUB_TOP - 4.1, HUB_TOP - 1.5, M2_PILOT)   # AS5600 self-tappers
+    t -= box(-27.0, -19.5, SIDE_TOP - 1, HUB_TOP + 1, -3.5, 3.5)             # motor leads down into the top drawer
+    # sacrificial 0.2 mm layers over the holes in the recess ceiling, so the bridge has no loose ends: poke them through
+    # with the screws / a 3 mm drill after printing (the one over the magnet can stay, the AS5600 reads through it)
+    t += cyl_y(0, 0, HUB_TOP - 4.0 - 0.01, HUB_TOP - 3.8, 3.7)
+    for x, z in ((6, 0), (-6, 0), (0, 6), (0, -6)):
+        t += cyl_y(x, z, HUB_TOP - 2.3 - 0.01, HUB_TOP - 2.1, 2.1)
+    # corner screws, heads in counterbores at the top of each rail
+    for sx, sz in corners():
+        t -= cyl_y(sx * COL_C, sz * COL_C, SIDE_TOP - 1, Y1 + 1, M3)
+        t -= cyl_y(sx * COL_C, sz * COL_C, DECK_TOP + 1.0, Y1 + 1, M3_HEAD)
+    # groove the front panel's top edge runs into
+    t -= box(-PANEL_X - FIT_PANEL, PANEL_X + FIT_PANEL, SIDE_TOP - 1, PANEL_TOP + 0.3, PANEL_Z0 - FIT_PANEL, PANEL_Z1 + FIT_PANEL)
+    return t & outline()
+
+
+def enc_spacer():
+    """1.8 mm spacer between the top AS5600 and the hub (v1 had them printed on, which needed supports). Print 4."""
+    return cyl_y(0, 0, 0, ENC_GAP, 2.6) - cyl_y(0, 0, -1, ENC_GAP + 1, M2_CLEAR)
+
+
+# ---------------------------------------------------------------- front panel
+OLED_W, OLED_H = 27.5, 27.75
+GLASS_W, GLASS_H, GLASS_T, GLASS_TOP, LIT_H = 27.0, 19.21, 1.4, 3.37, 15.1
+DISP_Y = 150.0
+SWITCH_Y = 170.0
+TOUCH_Y = 108.0
+MASK_W, MASK_H, MASK_T = 78.0, 25.0, 0.8
+EYE_X = 18.0                  # two OLEDs, one eye each: left at 0x3C, right at 0x3D (address resistor moved), both on I2C0
+
+
+def front_panel():
+    """Front face. Slides down into grooves in the two front rails and under the deck: no screws. Two OLEDs, one per eye, each
+    drops into its own rim on the back (glass in a pocket, lit area through a window, a dot of hot glue on the rim); the
+    toggle switch on top is the pet's antenna (its nut clamps the panel); Xinrong's TTP223 touch pad sits in a pocket 1.2 mm
+    under the tummy ring. Print face down (the eye-mask pocket is a 25 mm bridge, fine on the P1P)."""
+    p = box(-PANEL_X, PANEL_X, BASE_TOP + 0.2, PANEL_TOP, PANEL_Z0, PANEL_Z1)
+    top = DISP_Y + LIT_H / 2 + GLASS_TOP
+    bot = top - OLED_H
+    gt = top - GLASS_TOP
+    for ex in (-EYE_X, EYE_X):
+        rim = box(ex - OLED_W / 2 - 1.4, ex + OLED_W / 2 + 1.4, bot - 1.4, top + 1.4, PANEL_Z0 - 3.0, PANEL_Z0 + 0.01)
+        p += rim - box(ex - OLED_W / 2 - 0.2, ex + OLED_W / 2 + 0.2, bot - 0.2, top + 0.2, PANEL_Z0 - 4, PANEL_Z0 + 0.02)
+    for ex in (-EYE_X, EYE_X):
+        p -= box(ex - 6.0, ex + 6.0, top - 4.0, top + 2.0, PANEL_Z0 - 4, PANEL_Z0 + 0.02)      # header clearance in the rim
+        p -= box(ex - GLASS_W / 2 - 0.2, ex + GLASS_W / 2 + 0.2, gt - GLASS_H - 0.2, gt + 0.2, PANEL_Z0 - 0.01, PANEL_Z0 + GLASS_T + 0.2)
+        p -= rounded_slot(ex, DISP_Y, PANEL_Z0, PANEL_Z1 + 1, GLASS_W, LIT_H, 0.6)
+    p -= rounded_slot(0, DISP_Y, PANEL_Z1 - MASK_T, PANEL_Z1 + 1, MASK_W + 0.3, MASK_H + 0.3, 4.0)
+    p -= rod((0, SWITCH_Y, PANEL_Z0 - 1), (0, SWITCH_Y, PANEL_Z1 + 1), 3.15)
+    p -= box(-8.5, 8.5, TOUCH_Y - 6.5, TOUCH_Y + 6.5, PANEL_Z0 - 1, PANEL_Z1 - 1.2)
+    ring = rod((0, TOUCH_Y, PANEL_Z1 - 0.4), (0, TOUCH_Y, PANEL_Z1 + 1), 6.0) - rod((0, TOUCH_Y, PANEL_Z1 - 1), (0, TOUCH_Y, PANEL_Z1 + 2), 5.2)
+    p -= ring
+    return p & outline()
+
+
+def eye_mask():
+    """Matte black inlay round both eyes, glued into its pocket. Print in black, 0.12 mm layers, ironed."""
+    m = rounded_slot(0, DISP_Y, PANEL_Z1 - MASK_T, PANEL_Z1, MASK_W, MASK_H, 3.9)
+    for ex in (-EYE_X, EYE_X):
+        m -= rounded_slot(ex, DISP_Y, PANEL_Z1 - MASK_T - 1, PANEL_Z1 + 1, GLASS_W, LIT_H, 0.6)
+    return m
+
+
+# ---------------------------------------------------------------- drawers
+def drawer(floor_y, plate_y0, plate_y1, tab_y):
+    """A floor that runs in the side walls' grooves and a rear plate that is the drawer's part of the rear face, 1.5 mm in
+    from the rails. Tabs on its sides lie in rebates in the rear rails, one M3 x 10 countersunk each into a captive nut.
+    A finger grip is cut in the plate. Print floor down: the plate stands up, no supports."""
+    d = box(-FLOOR_HALF, FLOOR_HALF, floor_y, floor_y + FLOOR_T, DRAWER_REAR + PLATE_T - 0.01, DRAWER_FRONT)
+    for s in signs():                                                       # chamfer the front corners of the floor: lead-in
+        d -= Pos(s * FLOOR_HALF, floor_y + FLOOR_T / 2, DRAWER_FRONT) * Rot(0, 45, 0) * Box(4.0, FLOOR_T + 1, 4.0)
+    d += box(-FLOOR_HALF, FLOOR_HALF, plate_y0, plate_y1, DRAWER_REAR, DRAWER_REAR + PLATE_T)
+    for s in signs():
+        d += box(s * FLOOR_HALF - s * 0.01, s * (COL_IN + 4.0), tab_y - TAB_W / 2, tab_y + TAB_W / 2, DRAWER_REAR, DRAWER_REAR + PLATE_T)
+        y0 = tab_y - TAB_W / 2                                              # 45 deg wedge under the tab: prints without support
+        pts = [(s * (FLOOR_HALF - 0.01), y0 + 0.01), (s * (COL_IN + 4.0), y0 + 0.01), (s * (FLOOR_HALF - 0.01), y0 - TAB_WEDGE)]
+        d += Pos(0, 0, DRAWER_REAR) * extrude(Plane.XY * Polygon(*pts, align=None), PLATE_T, dir=(0, 0, 1))
+        d -= csk((s * (COL_IN + 2.0), tab_y, DRAWER_REAR), (0, 0, 1), PLATE_T + 1)
+    gy = plate_y0 + 0.5 * (plate_y1 - plate_y0) if plate_y1 - plate_y0 < 55 else plate_y0 + 22.0
+    d -= rounded_slot(0, gy, DRAWER_REAR - 1, DRAWER_REAR + 1.8, 40.0, 9.0, 4.4)   # finger grip, 1.8 deep
+    for s in signs():                                                       # gussets: plate to floor
+        g = 7.0                                                             # short enough to clear the pack's rear stop
+        d += box(s * 30.0 - 1.2, s * 30.0 + 1.2, floor_y + FLOOR_T - 0.01, floor_y + FLOOR_T + g, DRAWER_REAR + PLATE_T - 0.01, DRAWER_REAR + PLATE_T + g) \
+            - Pos(s * 30.0, floor_y + FLOOR_T + g, DRAWER_REAR + PLATE_T + g) * Rot(45, 0, 0) * Box(4, g * 1.415, g * 1.415)
+    return d
+
+
+# power drawer contents (assembly positions)
+PACK = (35.0, 20.3, 85.0)
+PACK_X = (-56.5, -21.3)
+PACK_Z = (-62.0, 23.0)                 # cell body; leads run forward to z 35
+BUCK = (44.0, 30.7, 70.0)
+BUCK_C = (3.5, -15.0)                  # centred, 20 mm free at each terminal end (IN front, OUT rear)
+FUSE_C, XT_C = (42.0, -24.0), (42.0, 22.0)
+
+
+def tray_power():
+    """Power drawer. The 3S LiPo lies in the left lane between two low walls (hook-and-loop on the floor); the buck converter
+    is centred in a 1.5 mm locating rim that only holds its corners, so both terminal blocks have ~20 mm free for their
+    wires; the fuse holder and XT60 sit in the right lane in zip-tie loops. 43 mm free above the floor."""
+    f = POWER_FLOOR + FLOOR_T
+    d = drawer(POWER_FLOOR, BASE_TOP + 0.3, SPLIT_Y - 0.2, POWER_TAB_Y)
+    # thicken the floor down to the rear plate's bottom between the ribs: one flat bed face (no supports under the floor)
+    # and a stiffer floor under the pack; it rides 0.3 mm over the flat base ring
+    d += box(-RIB_IN + 0.5, RIB_IN - 0.5, BASE_TOP + 0.3, POWER_FLOOR + 0.01, DRAWER_REAR + 0.01, DRAWER_FRONT - 1.0)
+    d += box(PACK_X[0] - 1.4, PACK_X[0] - 0.2, f - 0.01, f + 6.0, PACK_Z[0] + 5, PACK_Z[1] - 5)       # outer wall
+    d += box(PACK_X[1] + 0.2, PACK_X[1] + 1.4, f - 0.01, f + 6.0, -35.0, 5.0)                         # inner wall, clear of the buck's corner seats
+    d += box(PACK_X[0] - 1.4, PACK_X[1] + 1.4, f - 0.01, f + 4.0, PACK_Z[0] - 1.4, PACK_Z[0] - 0.2)     # rear stop
+    bx, bz = BUCK_C
+    hx, hz = BUCK[0] / 2 + 0.4, BUCK[2] / 2 + 0.4
+    for sx, sz in corners():
+        c = box(bx + sx * hx, bx + sx * (hx + 1.4), f - 0.01, f + 3.0, bz + sz * (hz - 8), bz + sz * (hz + 1.4))
+        c += box(bx + sx * (hx - 8), bx + sx * (hx + 1.4), f - 0.01, f + 3.0, bz + sz * hz, bz + sz * (hz + 1.4))
+        d += c
+    for x, z in (FUSE_C, XT_C):                                             # zip-tie slots either side of each
+        for s in signs():
+            d -= box(x + s * 13.0 - 1.5, x + s * 13.0 + 1.5, BASE_TOP - 1, f + 1, z - 2.5, z + 2.5)
+    return d
+
+
+BB_Z = (-69.0, 14.0)                   # the two half breadboards, side by side, against the rear plate
+BB_X = (-54.9, 55.6)
+MODULE_POSTS = {"foc": [(40.0 + dx, 27.0 + dz) for dx in (-11.3, 11.3) for dz in (-8.8, 8.8)],     # SimpleFOC Mini, board 2 side
+                "imu": [(-34.7, 27.0 + dz) for dz in (-7.55, 7.55)]}                             # MPU-6050 (holes ASSUMED on the edge away from its header), board 1 side
+REAR_SENSOR_Y = 163.0
+
+
+def tray_electronics():
+    """Top drawer: two 400-point half breadboards side by side (stick them down with their own tape inside a 1.5 mm rim),
+    board 1 (Pico and its signal parts) on the left, board 2 (power and noisy parts) on the right, and along the front the
+    SimpleFOC Mini (board 2 side) and MPU-6050 (board 1 side) on 4 mm posts with M2 x 6 self-tappers through their own holes.
+    The rear sun sensor looks out through a window in the rear plate, on two bosses through its own holes. 45-59 mm free
+    above the boards. The drawer can stay in for good: lift the top off to reach the boards."""
+    f = TOP_FLOOR + FLOOR_T
+    d = drawer(TOP_FLOOR, SPLIT_Y + 0.2, SIDE_TOP - 0.3, TOP_TAB_Y)
+    x0, x1 = BB_X
+    z0, z1 = BB_Z
+    rim = box(x0 - 1.6, x1 + 1.6, f - 0.01, f + 1.5, z0 - 0.4, z1 + 1.6) - box(x0 - 0.4, x1 + 0.4, f - 1, f + 2, z0 - 1, z1 + 0.4)
+    d += rim
+    for k, posts in MODULE_POSTS.items():
+        for x, z in posts:
+            d += cyl_y(x, z, f - 0.01, f + 4.0, 2.4)
+            d -= cyl_y(x, z, f - 2.0, f + 4.1, M2_PILOT)
+    # rear sun sensor, chip out through a window: two bosses at its holes, board face 1.6 mm off the plate
+    d -= rounded_slot(0, REAR_SENSOR_Y, DRAWER_REAR - 1, DRAWER_REAR + PLATE_T + 1, 9.0, 8.0, 2.0)
+    for hx, hz in BH_HOLES:                                                 # board long axis vertical, header down
+        y = REAR_SENSOR_Y - hz - 1.3                                         # sensor chip about 1.3 mm off the board centre
+        d += rod((hx, y, DRAWER_REAR + PLATE_T - 0.01), (hx, y, DRAWER_REAR + PLATE_T + 1.6), 2.6)
+        d -= rod((hx, y, DRAWER_REAR + 1.0), (hx, y, DRAWER_REAR + PLATE_T + 1.7), M2_PILOT)
+    for x in (-20.0, 20.0):                                                 # zip-tie anchors for the off-board leads
+        d -= box(x - 1.5, x + 1.5, TOP_FLOOR - 1, f + 1, 31.0, 36.0)
+        d -= box(x + 5.5, x + 8.5, TOP_FLOOR - 1, f + 1, 31.0, 36.0)
+    return d
+
+
+# ---------------------------------------------------------------- wings and sensor heads
+TIP0 = 155.7                         # v1 wing tip, moved out by DX_WING
+STRIP_W = 32.0                       # sensor strip at the wing tip: x TIP0 .. TIP0 + 32
+TIP1 = TIP0 + STRIP_W
+TIP_Z0, TIP_Z1 = 1.6, 5.1            # the wing's frame: back and face (the face is flush across cells and strip)
+STRIP_BACK = -9.5                    # the strip is thicker behind, where nobody looks
+SENSOR_X = (TIP0 + 8.0, TIP0 + 24.0) # inner, outer column
+SENSOR_Y = 13.5                      # rows at the axis +/- 13.5
+SKIN = 6.3                           # board-plane depth under the face at each window's centre (keeps >= 1 mm skin at every corner)
+CHIP_GAP = 1.3                       # PCB top under its seat plane: room for the chip, the seat touches the board at two bosses
+
+
+def sensor_frame(upper, outer):
+    """One sensor in the right wing's strip: origin on the seat plane over the board's centre, z = the sensor's normal (tilted
+    HEAD_TILT up or down about the hinge axis and HEAD_CANT in or out), y = along the board towards the header end, which
+    points at the strip's middle so all leads meet there."""
+    a, b = math.radians(HEAD_CANT), math.radians(HEAD_TILT)
+    sx, sy = (1 if outer else -1), (1 if upper else -1)
+    n = Vector(sx * math.sin(a), 0, math.cos(a))
+    n = Vector(n.X, sy * n.Z * math.sin(b), n.Z * math.cos(b))
+    c = Vector(SENSOR_X[1 if outer else 0], SERVO_Y + sy * SENSOR_Y, TIP_Z1 - SKIN)
+    toward_mid = Vector(0, -sy, 0)
+    ydir = (toward_mid - n * toward_mid.dot(n)).normalized()
+    xdir = ydir.cross(n).normalized()
+    return Plane(origin=c, x_dir=xdir, z_dir=n), n
+
+
+SENSORS = [(u, o) for u in (True, False) for o in (False, True)]
+
+
+def wing():
+    """v1's wing (horn pocket, two AM-5412 cells in pockets, prints face down) moved out to the new wall and up to the new axis,
+    ending in a sensor strip: four BH1750s behind flush round apertures, laid out like a real satellite's four-quadrant coarse
+    sun sensor (upper/lower +/-20 deg about the hinge, inner/outer +/-15 deg), so the face stays one flat plane and nothing
+    sticks out. Each board drops into its angled pocket from the back (header removed, leads soldered on), chip to its
+    aperture, and is held by two M2 x 5 self-tappers through its own 3 mm holes into bosses on the seat. Leads meet in a
+    channel down the strip's middle and run back along the wing's back to the hole under the servo. Prints face down: the
+    pockets open upward, no supports."""
+    import frame as F                                                       # noqa: v1 shapes
+    w = Pos(DX_WING, DY_WING, 0) * from_v1(F.wing())
+    h = 29.0
+    strip = box(TIP0 - 1.0, TIP1, SERVO_Y - h, SERVO_Y + h, STRIP_BACK, TIP_Z1)
+    strip = fillet(strip.edges().filter_by(Axis.Z), 2.0)
+    w += strip
+    big = Box(30, 40, 30, align=(Align.CENTER, Align.CENTER, Align.MAX))
+    for upper, outer in SENSORS:
+        pl, n = sensor_frame(upper, outer)
+        pocket = pl * Pos(0, 0, 0) * Box(BH_W + 0.8, BH_L + 0.8, 30, align=(Align.CENTER, Align.CENTER, Align.MAX))
+        for hx, hz in BH_HOLES:                                             # two bosses the board's holes land on
+            pocket -= pl * Pos(hx, hz, -CHIP_GAP) * Cylinder(2.4, CHIP_GAP + 0.01, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        w -= pocket
+        for hx, hz in BH_HOLES:
+            w -= pl * Pos(hx, hz, -CHIP_GAP - 0.5) * Cylinder(M2_PILOT, 4.5, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        w -= pl * Pos(0, 0, -0.01) * Cone(2.4, 2.4 + SKIN * 0.9, SKIN + 2.0, align=(Align.CENTER, Align.CENTER, Align.MIN))   # aperture, widening outward
+    w -= box(TIP0 + 2.0, TIP1 - 2.0, SERVO_Y - 3.5, SERVO_Y + 3.5, STRIP_BACK - 1, TIP_Z1 - 2.5)    # lead channel along the middle
+    w -= box(TIP0 - 2.0, TIP0 + 6.0, SERVO_Y - 3.5, SERVO_Y + 3.5, STRIP_BACK - 1, TIP_Z0 - 0.5)   # and out to the wing's back
+    return w
+
+
+# ---------------------------------------------------------------- stand and axle
+def axle():
+    """v1's printed axle with the GY-271 magnet bore, 0.3 mm thinner (7.7 mm) for an easy slide fit in the 608s and stand."""
+    import frame as F
+    r, flat = 3.85, 0.5
+    a = cyl_y(0, 0, 6.0, 59.0, r)
+    a = chamfer(a.edges(), 0.5)
+    for t in signs():
+        a -= box(t * (r - flat), t * (r + 1), 5, 60, -r - 1, r + 1)
+    return a - cyl_y(0, 0, F.GY_MAG_Y0, 60.0, F.GY_BORE_R)
+
+
+def stand():
+    """v1's stand with a wider foot for the heavier v2 body and an 8.4 mm socket (v1's 8.1 printed tight)."""
+    s = cyl_y(0, 0, 0, 6, 62) + cyl_y(0, 0, 6, 30, 10) + cyl_y(0, 0, 30, 36, 6)
+    return s - cyl_y(0, 0, 6, 37, 4.2)
+
+
+# ---------------------------------------------------------------- export
+# name: (maker, rotation to the print orientation as (rx, ry, rz) degrees)
+# each part with the direction (assembly coordinates: x right, y up, z front) that faces the bed when printed
+PARTS = dict(
+    base=(base, (0, 1, 0)),                     # top face down: the bearing seat and nut slots open upward
+    side_right=(side_right, (1, 0, 0)),         # outer face down: smooth skin outside, grooves and rails up
+    side_left=(side_left, (-1, 0, 0)),
+    top=(top_module, (0, -1, 0)),               # deck down, rim and hub up
+    front_panel=(front_panel, (0, 0, 1)),       # face down: the eye, switch and touch features open upward
+    eye_mask=(eye_mask, (0, 0, 1)),
+    tray_power=(tray_power, (0, -1, 0)),        # floor down
+    tray_electronics=(tray_electronics, (0, -1, 0)),
+    wing=(wing, (0, 0, 1)),                     # face down: cell and sensor pockets open upward
+    enc_spacer=(enc_spacer, (0, -1, 0)),
+    axle=(axle, (-1, 0, 0)),                    # lying on one of its flats
+    stand=(stand, (0, -1, 0)),                  # foot down
+)
+
+
+def on_bed(s, down):
+    """Turn a part so `down` faces the bed, then centre it on the bed with its lowest point at z 0."""
+    d = Vector(*down)
+    u = Vector(1, 0, 0) if abs(d.X) < 0.9 else Vector(0, 0, 1)
+    pl = Plane(origin=(0, 0, 0), x_dir=u, z_dir=-d)
+    p = pl.location.inverse() * s
+    pb = p.bounding_box()
+    return Pos(-pb.center().X, -pb.center().Y, -pb.min.Z) * p
+
+
+def build(out, only=None):
+    out = Path(out); (out / "studio").mkdir(parents=True, exist_ok=True)
+    shapes = {}
+    for name, (make, rot) in PARTS.items():
+        if only and name not in only:
+            continue
+        s = make()
+        bb = s.bounding_box()
+        print(f"{name:17} {s.volume / 1000:7.1f} cm3 solids={len(s.solids())} valid={s.is_valid} "
+              f"x {bb.min.X:.1f}..{bb.max.X:.1f} y {bb.min.Y:.1f}..{bb.max.Y:.1f} z {bb.min.Z:.1f}..{bb.max.Z:.1f}", flush=True)
+        export_stl(s, str(out / "studio" / f"{name}.stl"), tolerance=0.02, angular_tolerance=0.15)
+        p = on_bed(s, rot)
+        export_step(p, str(out / f"{name}.step"))
+        export_stl(p, str(out / f"{name}.stl"), tolerance=0.02, angular_tolerance=0.15)
+        shapes[name] = s
+    return shapes
+
+
+if __name__ == "__main__":
+    out = sys.argv[1] if len(sys.argv) > 1 else str(HERE / "build")
+    build(out, set(sys.argv[2:]) or None)

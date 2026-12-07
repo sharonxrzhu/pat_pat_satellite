@@ -165,7 +165,7 @@ extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
 #define REMOTE_IDLE_STOP_MS 30000
 
 // --- Satellite. ASSUMED: from the CAD and the simulator -------------------------------------------
-#define BODY_INERTIA 5.21e-3f // v2 CAD: about the axle, turning mass ~1003 g. Measure it with `id inertia`
+#define BODY_INERTIA 5.27e-3f // v2 CAD: about the axle, turning mass ~1029 g. Measure it with `id inertia`
 #define WHEEL_INERTIA 1.71e-4f
 
 // --- Sun pointing. Tuned against the simulated plant, not hardware --------------------------------

@@ -55,7 +55,7 @@ No GPIO is left free. Pull-ups on the four wing buses: the GY-302 boards' own. I
 | Battery face | Tiredness score | A **virtual battery** the wings charge (`vbatt`), gauge top right of the right eye; tired face when it runs low |
 | Calibration | `GYRO_SIGN`, `GYRO_SCALE`, `WHEEL_SIGN` hard-coded | **`cal`** measures them (and the gyro bias, the compass fit, the eight light sensors' gains) and **saves them in flash**; "CAL NEEDED" blinks on the left eye until it has run |
 | System ID | none | **`id inertia`**, **`id drag`** measure the body's inertia and the stand's bearing drag |
-| Body inertia | 1.24e-3 kg m² (Studio) | **5.21e-3 kg m²** (v2 CAD, ~1003 g turning; check with `id inertia`) |
+| Body inertia | 1.24e-3 kg m² (Studio) | **5.27e-3 kg m²** (v2 CAD, ~1029 g turning; check with `id inertia`) |
 | Self-tests | | `test phases` (steps the field round one turn: finds a dead motor phase), wing bus and eight light checks, both screens |
 
 Feature switches (each `#ifndef` in `config.h`, so `cmake -DPP_DEFINES="VBAT_SENSE=0"` overrides them; all build both
@@ -118,7 +118,7 @@ Hardware and geometry:
 - **Gains:** plain `cal` takes gains only within ±25 % (about a BH1750's own spread), because it cannot know the
   light is even; `cal gains` (paper over the strips) takes 0.5–2. Saved with the rest (record version 2).
 - **Divider tapped after the power switch**: switched off reads as "no battery".
-- **Body inertia 5.21e-3 kg m² from the CAD.** The test plant uses it too; its bearing drag is still v1's Studio
+- **Body inertia 5.27e-3 kg m² from the CAD.** The test plant uses it too; its bearing drag is still v1's Studio
   numbers (4 mN m sealed, 0.8 with the seals out). With 4× the inertia the `cal` pulse went from 150 to 300 rpm so
   the body still turns enough (plant: 15° sealed, 29° seals out); `cal`'s gyro scale needs at least 15° of turn
   and otherwise keeps the old scale with a WARN.
@@ -171,7 +171,7 @@ Nothing in v2 has run on the satellite. In rough bring-up order:
    measurements (`GYRO_SIGN −1`, `GYRO_SCALE 1.0764`, `WHEEL_SIGN −1`), the record survives a power cycle.
 6. **GY-271 compass** on the stand: field strength, `calbody`, steady angle at rest.
 7. **Pointing and wing aim** together under the bulb; then with a pair unplugged (it should carry on).
-8. **`id inertia` and `id drag`**: compare J with the CAD's 5.21e-3, and put the measured drag into the host plant.
+8. **`id inertia` and `id drag`**: compare J with the CAD's 5.27e-3, and put the measured drag into the host plant.
 9. **Virtual battery tuning:** charge and drain rates under the real bulb.
 10. **Wi-Fi flashing** (`flash_usb_first.sh` once, then `flash_wifi.py`), now with the calibration sector.
 11. `test phases`, the bench program's new wing-bus and two-screen tests, the software I2C timing on GP7/GP20-22.
