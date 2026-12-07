@@ -58,9 +58,12 @@
 #define ADDR_AS5600 0x36      // wheel encoder, on I2C1
 // Bottom compass, a GY-271 on I2C0 in place of the lost bottom AS5600 (2026-12-07). GY-271 boards carry one of
 // three chips; the firmware uses whichever answers.
-// BODY_COMPASS 0: the final build does not use it. The firmware never talks to it, `status` says it is off, and
-// `calbody`/`bodycal` refuse. Set to 1 to bring it back. The pointing never used it either way.
-#define BODY_COMPASS 0
+// BODY_COMPASS 1 (v2): read it, report the body's angle on the stand in `status`, telemetry and the Health page,
+// and use it in `cal` to check the gyro's sign and scale. 0: the firmware never talks to it, `status` says it is off,
+// `calbody`/`bodycal` refuse, and `cal` skips the gyro scale check. The pointing does not use it either way.
+#ifndef BODY_COMPASS // test/build_switches.sh builds both settings of each switch
+#define BODY_COMPASS 1
+#endif
 #define ADDR_QMC5883L 0x0D
 #define ADDR_HMC5883L 0x1E
 #define ADDR_QMC5883P 0x2C
@@ -104,7 +107,9 @@
 // cutoff (VBAT_CUTOFF, 9.9 V on 3S) stops it, and the motor's current limit uses the measured volts.
 // 0: no divider (v1's final build). The motor then runs unread, assuming a full pack, and the tired face comes from
 // use (TIRED_* below). Both settings build.
+#ifndef VBAT_SENSE // test/build_switches.sh builds both settings of each switch
 #define VBAT_SENSE 1
+#endif
 // [combined] Tiredness while VBAT_SENSE is 0: 0 fresh .. 100 worn out
 #define TIRED_PER_PAT 5.0f    // each pat: tired after about 16 pats
 #define TIRED_PER_RUN_S 1.0f  // per second the wheel runs: tired after about 80 s of turning
@@ -116,7 +121,9 @@
 // wheel is under REMOTE_STOP_RPM and the body still for REMOTE_SETTLE_MS, or after REMOTE_IDLE_STOP_MS regardless
 // [combined] REMOTE_ENABLE 0: Ashee's X15 remote is off for now (no UDP 5000/5001, its commands ignored). Turning
 // comes from the ground station's Controller page instead (`turn <deg/s>`). Set 1 to bring the remote back.
+#ifndef REMOTE_ENABLE // test/build_switches.sh builds both settings of each switch
 #define REMOTE_ENABLE 0
+#endif
 #define TURN_HOLD_MS 1500 // `turn` not repeated for this long (page closed, link lost): the body holds still
 #define REMOTE_STOP_RPM 150.0f
 #define REMOTE_SETTLE_MS 2000
@@ -147,10 +154,12 @@
 // Each wing's two cells are in series (inner + to outer -) across a 47 ohm load, so the dimmer cell sets the current
 // (about 2 V at most in full sun, under the Pico ADC's 3.3 V full scale). The Pico reads the load's voltage through a 10k guard:
 // right wing on GP27, left wing on GP28 (GP26 is the battery). Power is V squared over the load.
-// SOLAR_SENSE 0: the wing voltages are not read (GP27/GP28 left alone, both read as 0), the wings do not track,
-// and `point` leaves them where they are. `solar on` turns the reading on until the next reset; set this to 1 to
-// have it on from power-up. `wing r|l <deg>` works either way.
-#define SOLAR_SENSE 0
+// SOLAR_SENSE 1 (v2): both wings are wired and read from power-up. 0: the wing voltages are not read (GP27/GP28 left
+// alone, both read as 0) until `solar on`; the virtual battery then gets nothing, and the wings' power fallback is off.
+// `wing r|l <deg>` works either way.
+#ifndef SOLAR_SENSE // test/build_switches.sh builds both settings of each switch
+#define SOLAR_SENSE 1
+#endif
 #define WING_LOAD_OHMS 47.0f
 #define SERVO_HZ 50
 #define SERVO_CENTER_US 1500.0f   // ASSUMED: wing flat, as in the CAD. Check with `wing r 0`

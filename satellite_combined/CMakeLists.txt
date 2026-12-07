@@ -34,6 +34,10 @@ add_executable(satellite
 set_source_files_properties(${PP_ROOT}/satellite/control.c PROPERTIES COMPILE_OPTIONS "-iquote${PP_ROOT}/common")
 
 target_compile_options(satellite PRIVATE -Wall -Wextra)
+# Feature switches from the command line, for test/build_switches.sh: -DPP_DEFINES="VBAT_SENSE=0;SOLAR_SENSE=0"
+if (PP_DEFINES)
+    target_compile_definitions(satellite PRIVATE ${PP_DEFINES})
+endif()
 
 target_link_libraries(satellite
     pico_stdlib
