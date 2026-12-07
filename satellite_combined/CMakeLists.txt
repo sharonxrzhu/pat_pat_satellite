@@ -71,7 +71,7 @@ pico_enable_stdio_uart(satellite 0)
 pico_add_extra_outputs(satellite)
 
 # [combined] Bench test: open-loop motor spin + I2C scan, no encoder or battery reading needed.
-add_executable(bench ours/bench.c)
+add_executable(bench ours/bench.c src/servos.c)
 target_include_directories(bench PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
 target_compile_options(bench PRIVATE -Wall -Wextra)
 target_link_libraries(bench pico_stdlib hardware_pwm hardware_i2c hardware_clocks)

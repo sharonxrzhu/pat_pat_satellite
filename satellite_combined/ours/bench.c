@@ -14,6 +14,7 @@
 //   i  scan both I2C buses      a  scan every pin pair
 //   x  software I2C scan on pins 1/2 both ways round (SDA/SCL swapped?)
 //   z  hardware I2C diagnostic  p  pin probe (floating / held low / held high)
+//   w  wing servo sweep         n  both wings flat (hold) / off
 //   f  driver fault line (nFT)  ?  help
 #include <stdio.h>
 #include <math.h>
@@ -22,6 +23,7 @@
 #include "hardware/i2c.h"
 #include "hardware/clocks.h"
 #include "config.h"
+#include "servos.h"
 
 #define PWM_HZ     25000
 #define VBUS_GUESS 7.4f    // 2S pack, nominal (no battery reading on this test)
@@ -341,8 +343,46 @@ static void touch_check(uint32_t ms) {
     next = ms + 2000;
 }
 
+// Wing servo test: right wing (GP12) then left wing (GP13), each flat, cells up 30,
+// down 30, flat, 0.7 s per step, like Nina's `test servos`. Needs the battery on:
+// the servos' 5 V comes from the DROK converter, not USB.
+static int sweep_step = -1;      // -1 idle
+static uint32_t sweep_next;
+static bool wings_flat;
+static void sweep_start(uint32_t ms) {
+    servos_init();               // the pin probe borrows GP12/13, so set them up again each time
+    wings_flat = false;
+    sweep_step = 0;
+    sweep_next = ms;
+    printf("SERVOS: sweep starting. Watch the right wing, then the left\n");
+}
+static void sweep_run(uint32_t ms) {
+    static const float steps[4] = {0, 30, -30, 0};
+    static const char *what[4] = {"flat", "cells UP 30 deg", "cells DOWN 30 deg", "flat"};
+    if (sweep_step < 0 || ms < sweep_next) return;
+    if (sweep_step == 8) {
+        servo_off(SERVO_RIGHT); servo_off(SERVO_LEFT);
+        printf("SERVOS: done, both limp. Wrong way? flip WING_RIGHT_SIGN / WING_LEFT_SIGN in config.h\n");
+        sweep_step = -1;
+        return;
+    }
+    servo_id_t w = sweep_step < 4 ? SERVO_RIGHT : SERVO_LEFT;
+    if (sweep_step == 4) servo_off(SERVO_RIGHT);
+    servo_set(w, steps[sweep_step % 4]);
+    printf("SERVOS: %s wing (GP%d, pin %d) -> %s\n", w == SERVO_RIGHT ? "RIGHT" : "LEFT",
+           w == SERVO_RIGHT ? PIN_SERVO_RIGHT : PIN_SERVO_LEFT, w == SERVO_RIGHT ? 16 : 17, what[sweep_step % 4]);
+    sweep_step++;
+    sweep_next = ms + 700;
+}
+static void flat_toggle(void) {
+    sweep_step = -1;
+    wings_flat = !wings_flat;
+    if (wings_flat) { servos_init(); servo_set(SERVO_RIGHT, 0); servo_set(SERVO_LEFT, 0); printf("SERVOS: both wings held flat (1500 us)\n"); }
+    else { servo_off(SERVO_RIGHT); servo_off(SERVO_LEFT); printf("SERVOS: both limp\n"); }
+}
+
 static void help(void) {
-    printf("\nbench: s spin, +/- speed, v/c volts, r reverse, h hold, i I2C scan, g IMU print on/off, a scan all pins, o OLED print on/off, l light print on/off, t touch print on/off, x SDA/SCL swap test, p pin probe, f nFT, ? help\n");
+    printf("\nbench: s spin, +/- speed, v/c volts, r reverse, h hold, i I2C scan, g IMU print on/off, a scan all pins, w wing servo sweep, n wings flat/off, o OLED print on/off, l light print on/off, t touch print on/off, x SDA/SCL swap test, p pin probe, f nFT, ? help\n");
 }
 
 int main(void) {
@@ -380,6 +420,8 @@ int main(void) {
             case 'g': imu_stream = !imu_stream; break;
             case 'a': scan_all(); break;
             case 'x': swap_test(); break;
+            case 'w': sweep_start(to_ms_since_boot(get_absolute_time())); break;
+            case 'n': flat_toggle(); break;
             case 'l': light_stream = !light_stream; break;
             case 't': touch_stream = !touch_stream; break;
             case 'z': hw_diag(); break;
@@ -412,6 +454,7 @@ int main(void) {
         if (ms >= next_print && (spinning || holding)) { next_print = ms + 2000; status(); }
         static uint32_t next_imu;
         if (imu_stream && ms >= next_imu) { next_imu = ms + 500; imu_line(); }
+        sweep_run(ms);
         if (touch_stream) touch_check(ms);
         static uint32_t next_light;
         if (light_stream && ms >= next_light) { next_light = ms + 500; light_line(); }
