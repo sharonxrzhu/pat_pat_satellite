@@ -23,6 +23,8 @@ add_executable(satellite
     src/selftest.c
     src/ble.c
     src/ota.c
+    src/swi2c.c
+    src/winglight.c
     # [combined]
     ours/remote_link.c
     ours/drive.c
@@ -91,7 +93,7 @@ endif()
 pico_add_extra_outputs(satellite)
 
 # [combined] Bench test: open-loop motor spin + I2C scan, no encoder or battery reading needed.
-add_executable(bench ours/bench.c src/servos.c)
+add_executable(bench ours/bench.c src/servos.c src/swi2c.c)
 target_include_directories(bench PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
 target_compile_options(bench PRIVATE -Wall -Wextra)
 target_link_libraries(bench pico_stdlib hardware_pwm hardware_i2c hardware_clocks)

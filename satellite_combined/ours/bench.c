@@ -24,12 +24,14 @@
 #include "hardware/clocks.h"
 #include "config.h"
 #include "servos.h"
+#include "swi2c.h"
 
 #define PWM_HZ     25000
 #define VBUS_GUESS 12.6f   // full 3S pack (no battery reading on this test): the volts asked are never exceeded
 #define VOLT_MAX   4.0f    // gimbal motors are high resistance, a few volts is plenty
 
 static uint16_t top;
+static swi2c_t wing_bus[2]; // v2 wing light sensors: [0] right GP18/19, [1] left GP16/17
 static bool spinning, holding;
 static float elec_hz = 3.0f;   // electrical Hz; mechanical = elec / 7 pole pairs
 static float volts = 3.0f;
@@ -67,8 +69,8 @@ static const char *who(int bus, uint8_t a) {
     switch (a) {
     case 0x68: return "MPU-6050";
     case 0x48: return "ADS1115";
-    case 0x23: return bus ? "front-right BH1750" : "rear BH1750";
-    case 0x5C: return "front-left BH1750 (ADDR high)";
+    case 0x23: return bus ? "? (v2 has no light sensor on I2C1)" : "rear BH1750";
+    case 0x5C: return "? (v2: 0x5C is a wing sensor, on its own bus)";
     case 0x3C: return "OLED";
     case 0x36: return bus ? "wheel AS5600" : "bottom AS5600";
     default:   return "?";
@@ -90,8 +92,14 @@ static void scan(void) {
         }
         printf(n ? "\n" : "  nothing\n");
     }
-    printf("expected I2C0: 0x68 MPU, 0x23 rear light, 0x3C OLED (no ADS1115; bottom compass off)\n");
-    printf("expected I2C1: 0x36 wheel encoder, 0x23 front-right light, 0x5C front-left light\n");
+    printf("expected I2C0: 0x68 MPU, 0x23 rear light, 0x3C OLED, bottom compass at 0x0D, 0x1E or 0x2C\n");
+    printf("expected I2C1: 0x36 wheel encoder only (v2)\n");
+    for (int w = 0; w < 2; w++) {
+        printf("wing bus %s:", w ? "left (GP16 SDA / GP17 SCL)" : "right (GP18 SDA / GP19 SCL)");
+        for (uint8_t a = 0x08; a < 0x78; a++)
+            if (swi2c_write(&wing_bus[w], a, 0, 0)) printf("  0x%02X%s", a, a == 0x23 ? " upper BH1750" : a == 0x5C ? " lower BH1750" : " ?");
+        printf("   (expected 0x23 upper, 0x5C lower)\n");
+    }
 }
 
 static void status(void) {
@@ -111,6 +119,8 @@ static void i2c_setup(void) {
     i2c_init(i2c0, 100000); i2c_init(i2c1, 100000);
     uint pins[4] = {PIN_SDA0, PIN_SCL0, PIN_SDA1, PIN_SCL1};
     for (int k = 0; k < 4; k++) { gpio_set_function(pins[k], GPIO_FUNC_I2C); gpio_pull_up(pins[k]); }
+    swi2c_init(&wing_bus[0], PIN_WING_RIGHT_SDA, PIN_WING_RIGHT_SCL, WING_I2C_HZ);
+    swi2c_init(&wing_bus[1], PIN_WING_LEFT_SDA, PIN_WING_LEFT_SCL, WING_I2C_HZ);
 }
 
 static void probe(void) {
@@ -307,8 +317,8 @@ static void hw_diag(void) {
     printf("  write 0x3C timeout-ver %d, blocking %d; read 0x23 %d  (2 = ok, -1 = no ack, -2 = timeout)\n", r1, r2, r3);
 }
 
-// Light test: the three BH1750s. Rear on I2C0 at 0x23, front-right on I2C1 at
-// 0x23, front-left on I2C1 at 0x5C (its ADDR pin tied to 3V3).
+// Light test, v2: the rear BH1750 on I2C0 at 0x23, and two on each wing's software bus: upper at 0x23, lower at 0x5C
+// (its ADDR pin tied to 3V3).
 static bool light_stream = false;
 static int light_read(i2c_inst_t *bus, uint8_t addr) {
     uint8_t on = 0x01, cont = 0x10, b[2];
@@ -317,11 +327,20 @@ static int light_read(i2c_inst_t *bus, uint8_t addr) {
     if (i2c_read_timeout_us(bus, addr, b, 2, false, 5000) != 2) return -1;
     return (int)(((b[0] << 8) | b[1]) / 1.2f);
 }
+static int wing_light_read(int w, uint8_t addr) {
+    uint8_t on = 0x01, cont = 0x10, b[2];
+    if (!swi2c_write(&wing_bus[w], addr, &on, 1)) return -1;
+    swi2c_write(&wing_bus[w], addr, &cont, 1);
+    if (!swi2c_read(&wing_bus[w], addr, b, 2)) return -1;
+    return (int)(((b[0] << 8) | b[1]) / 1.2f);
+}
 static void light_line(void) {
-    const char *names[3] = {"rear (I2C0 pins 1/2, 0x23)", "front-right (I2C1 pins 14/15, 0x23)", "front-left (I2C1 pins 14/15, 0x5C)"};
-    int lux[3] = {light_read(i2c0, 0x23), light_read(i2c1, 0x23), light_read(i2c1, 0x5C)};
+    const char *names[5] = {"rear (I2C0, 0x23)", "right upper (GP18/19, 0x23)", "right lower (0x5C)",
+                            "left upper (GP16/17, 0x23)", "left lower (0x5C)"};
+    int lux[5] = {light_read(i2c0, 0x23), wing_light_read(0, 0x23), wing_light_read(0, 0x5C), wing_light_read(1, 0x23),
+                  wing_light_read(1, 0x5C)};
     printf("LIGHT:");
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 5; k++) {
         if (lux[k] < 0) printf("  %s NOT ANSWERING", names[k]);
         else printf("  %s %5d lux", names[k], lux[k]);
     }
@@ -395,6 +414,8 @@ int main(void) {
     i2c_init(i2c0, 100000); i2c_init(i2c1, 100000);
     uint pins[4] = {PIN_SDA0, PIN_SCL0, PIN_SDA1, PIN_SCL1};
     for (int k = 0; k < 4; k++) { gpio_set_function(pins[k], GPIO_FUNC_I2C); gpio_pull_up(pins[k]); }
+    swi2c_init(&wing_bus[0], PIN_WING_RIGHT_SDA, PIN_WING_RIGHT_SCL, WING_I2C_HZ);
+    swi2c_init(&wing_bus[1], PIN_WING_LEFT_SDA, PIN_WING_LEFT_SCL, WING_I2C_HZ);
 
     sleep_ms(1500);
     help();

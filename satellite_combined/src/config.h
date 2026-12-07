@@ -12,9 +12,16 @@
 #define PIN_ADC_BATTERY 26
 #define PIN_ADC_WING_RIGHT 27
 #define PIN_ADC_WING_LEFT 28
-// I2C1 (core 1): wheel AS5600 under the motor, the two front BH1750s
+// I2C1 (core 1): only the wheel AS5600 under the motor. (v1's two front "ear" BH1750s are gone in v2)
 #define PIN_SDA1 10
 #define PIN_SCL1 11
+// v2: two BH1750 (GY-302) on each wing tip, each wing on its own software I2C bus (core 0, bit-banged, 100 kHz),
+// with 4.7k pull-ups to 3V3 on the board. Free pins after this: GP7, GP20, GP21, GP22.
+#define PIN_WING_LEFT_SDA 16
+#define PIN_WING_LEFT_SCL 17
+#define PIN_WING_RIGHT_SDA 18
+#define PIN_WING_RIGHT_SCL 19
+#define WING_I2C_HZ 100000
 // SimpleFOC Mini
 #define PIN_IN1 2
 #define PIN_IN2 3
@@ -67,11 +74,20 @@
 #define ADDR_QMC5883L 0x0D
 #define ADDR_HMC5883L 0x1E
 #define ADDR_QMC5883P 0x2C
-#define ADDR_BH_FRONT_RIGHT 0x23 // on I2C1
-#define ADDR_BH_FRONT_LEFT 0x5C  // on I2C1
+// Wing light sensors, the same two addresses on each wing's bus
+#define ADDR_BH_WING_UPPER 0x23 // ADDR pin low: the sensor tilted toward the wing's upper edge
+#define ADDR_BH_WING_LOWER 0x5C // ADDR pin high: tilted toward the lower edge
+// BH1750 measurement time, 31..254 (datasheet default 69). Lower reads brighter light before it saturates at 65535
+// counts: 69 tops out near 54600 lux, 31 near 121000. ASSUMED: a halogen bulb at the dome's distance stays under it.
+#define WING_BH_MTREG 69
 
 // --- Signs. Check each one on the bench (README "Bring-up"), then flip what is wrong --------------
-#define SUN_SIGN 1.0f   // +1 if a torch on the sensor called left reads a positive sun error (checked 2026-12-07: +1)
+#define SUN_SIGN 1.0f   // +1 if a torch held out on the satellite's left (the left wing's side) reads a positive sun
+                        // error. v1 checked its front pair 2026-12-07 (+1); v2's wing sensors are NOT checked yet
+// v2: +1 if a torch above a wing's face (toward its upper edge) reads a positive tilt error for that wing in `status`.
+// -1 if that wing's upper and lower sensors (0x23 / 0x5C) went on the other way round. NOT checked on hardware yet
+#define WING_TILT_SIGN_RIGHT 1.0f
+#define WING_TILT_SIGN_LEFT 1.0f
 #define GYRO_SIGN -1.0f // +1 if turning the satellite anticlockwise from above reads positive. Measured 2026-12-07:
                         // clockwise read positive on this satellite, so -1
 #define GYRO_SCALE 1.0764f // full hand turns against a marker read 335.3 and 333.6 deg for 360: this gyro reads 7 % low
@@ -144,6 +160,11 @@
 #define LOCK_LEAVE_DEG 3.0f    // drifted away: correct again
 #define BLEED_RATE 20.0f       // rad/s^2, top speed for slowing the wheel against bearing friction
 #define DARK_LUX 80.0f         // ASSUMED: below this on every sensor there is no sun
+// v2 wing light sensors: the printed wedge at each wing tip (see pointing.h for the maths)
+#define WING_SENSOR_TILT_DEG 25.0f // each normal tilted this far from the wing's face, about the hinge: upper sensor
+                                   // toward the wing's upper edge, lower sensor toward its lower edge
+#define WING_SENSOR_CANT_DEG 20.0f // both also canted this far outward, toward their own wing tip
+#define WING_SENSOR_DARK_LUX 40.0f // ASSUMED: a wing's two sensors (room light off) must add up to this to aim on them
 #define AUTO_POINT 0           // 1 starts pointing by itself at power-on, with no laptop attached
 
 // --- Eyes ------------------------------------------------------------------------------------------
@@ -175,3 +196,8 @@
 #define WING_MAX_STEP_DEG 12.0f
 #define WING_DARK_UW 5.0f         // ASSUMED: about 0.3 mA into 47 ohm. Set it above the room with the bulb off
 #define WING_NOISE 0.01f          // changes under 1 % count as no change
+// v2: aiming each wing on its own two light sensors (the main way; the stepping above is the fallback)
+#define WING_AIM_GAIN 0.6f        // fraction of the measured tilt error corrected each period
+#define WING_AIM_PERIOD_S 0.1f    // average the error this long, then move
+#define WING_AIM_DEADBAND_DEG 1.0f
+#define WING_FALLBACK_S 1.0f      // sensors unusable this long while the cells make power: track on power instead

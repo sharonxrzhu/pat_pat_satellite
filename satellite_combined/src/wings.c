@@ -16,6 +16,7 @@ static void restart_window(wing_t *w) {
 }
 
 void wing_start(wing_t *w) {
+    w->sensed = false;
     w->state = WING_SWEEP;
     w->sweep_i = -1;
     w->best_uw = -1.0f;
@@ -48,10 +49,12 @@ static void sweep(wing_t *w, float power) {
 
 void wing_stop(wing_t *w) {
     w->state = WING_OFF;
+    w->sensed = false;
 }
 
 void wing_hold(wing_t *w, float angle) {
     w->state = WING_OFF;
+    w->sensed = false;
     w->angle_deg = clamp(angle, -w->cfg.limit_deg, w->cfg.limit_deg);
 }
 
@@ -64,7 +67,9 @@ static void decide(wing_t *w, float power) {
         return;
     }
     if (w->state == WING_DARK && power >= c->dark_uw) {
+        bool sensed = w->sensed;
         wing_start(w); // light again, maybe somewhere else: sweep
+        w->sensed = sensed; // (still aims the moment its sensors read again)
         return;
     }
     if (power < c->dark_uw) {
@@ -113,4 +118,66 @@ float wing_step(wing_t *w, float power_uw, float dt) {
         decide(w, avg);
     }
     return w->angle_deg;
+}
+
+// --- v2: aiming on the wing's own light sensors ---------------------------------------------------------
+
+static void restart_aim(wing_t *w) {
+    w->aim_t = 0.0f;
+    w->aim_sum = 0.0f;
+    w->aim_n = 0;
+}
+
+void wing_start_sensed(wing_t *w) {
+    w->state = WING_AIM;
+    w->sensed = true;
+    w->bad_s = 0.0f;
+    restart_aim(w);
+}
+
+// Power tracking from where the wing is now, with no sweep: the sensors had it near the light until a moment ago
+static void fall_back(wing_t *w) {
+    w->state = WING_TRACK;
+    w->have_last = false;
+    w->step_deg = w->cfg.start_step_deg;
+    restart_window(w);
+}
+
+float wing_step_sensed(wing_t *w, bool tilt_ok, float tilt_deg, float power_uw, float dt) {
+    if (w->state == WING_OFF) return w->angle_deg;
+    if (!w->sensed) return wing_step(w, power_uw, dt);
+    const wing_cfg_t *c = &w->cfg;
+
+    if (tilt_ok) {
+        w->bad_s = 0.0f;
+        if (w->state != WING_AIM) {
+            w->state = WING_AIM;
+            restart_aim(w);
+        }
+        w->aim_t += dt;
+        w->aim_sum += tilt_deg;
+        w->aim_n++;
+        if (w->aim_t >= c->aim_period_s) {
+            float err = w->aim_sum / (float)w->aim_n;
+            restart_aim(w);
+            if (err > c->aim_deadband_deg || err < -c->aim_deadband_deg)
+                w->angle_deg = clamp(w->angle_deg + c->aim_gain * err, -c->limit_deg, c->limit_deg);
+        }
+        w->power_uw = power_uw;
+        return w->angle_deg;
+    }
+
+    // No usable sensor reading. A moment of it (a hand, a shadow) just holds the wing; for longer, track on power if
+    // the cells see light, or hold still in the dark (the sun is behind, or the lamp is off).
+    w->bad_s += dt;
+    if (w->state == WING_AIM) {
+        restart_aim(w);
+        if (w->bad_s < c->fallback_s) return w->angle_deg;
+        if (power_uw < c->dark_uw) {
+            w->state = WING_DARK;
+            return w->angle_deg;
+        }
+        fall_back(w);
+    }
+    return wing_step(w, power_uw, dt);
 }

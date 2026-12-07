@@ -1,8 +1,8 @@
 // Checks every part of the satellite. AI-written, see README.md.
 //
 // Runs on core 0 from a command, so the main loop waits meanwhile. wait_ms() keeps the Wi-Fi link going and
-// keeps telling core 1 that core 0 is alive. Core 1 owns I2C1, so the wheel encoder and the front light
-// sensors are judged from what core 1 reports, never by touching that bus from here.
+// keeps telling core 1 that core 0 is alive. Core 1 owns I2C1, so the wheel encoder is judged from what core 1
+// reports, never by touching that bus from here. The wing light sensors' software buses belong to this core.
 #include "selftest.h"
 
 #include <math.h>
@@ -20,6 +20,7 @@
 #include "pico/stdlib.h"
 #include "sensors.h"
 #include "servos.h"
+#include "winglight.h"
 
 #define RPM_TO_RAD (TWO_PI_F / 60.0f)
 #define RAD_TO_DEG (360.0f / TWO_PI_F)
@@ -70,6 +71,17 @@ static void test_i2c(void) {
         result("i2c0.compass", "PASS", "bottom compass (J18/J19) answers: %s at 0x%02X", sensors.body_chip, sensors.body_addr);
     else
         result("i2c0.compass", "FAIL", "bottom compass (GY-271, J18/J19) not answering at 0x0D, 0x1E or 0x2C: check its 4 wires and 3V3");
+    // v2: the wing buses, each with its two sensors and nothing else
+    for (int w = 0; w < 2; w++) {
+        static const char *bus_name[2] = {"i2c.wing_right", "i2c.wing_left"};
+        static const char *pins[2] = {"GP18/GP19", "GP16/GP17"};
+        if (!winglight.bus_clear[w])
+            result(bus_name[w], "WARN", "%s was held low at start-up: a sensor wired wrong, or no pull-ups?", pins[w]);
+        bool up = winglight_probe(w, ADDR_BH_WING_UPPER), down = winglight_probe(w, ADDR_BH_WING_LOWER);
+        if (up && down) result(bus_name[w], "PASS", "%s: both BH1750s answer (0x23 upper, 0x5C lower)", pins[w]);
+        else result(bus_name[w], "FAIL", "%s: %s%s%s not answering", pins[w], up ? "" : "upper 0x23", !up && !down ? " and " : "",
+                    down ? "" : "lower 0x5C");
+    }
     // Anything else on the bus is a surprise: a second board at the wrong address, or a short
     for (int a = 0x08; a < 0x78; a++) {
         bool known = sensors.body_addr && a == sensors.body_addr;
@@ -174,11 +186,24 @@ static void test_light(void) {
     sensors_read_rear();
     if (sensors.rear_ok) result("light.rear", "PASS", "%.0f lux", sensors.lux_rear);
     else result("light.rear", "FAIL", "rear BH1750 (J6) not answering");
-    // the front pair are on core 1's bus: use what it last read
-    if (motor.right_ok) result("light.front_right", "PASS", "%.0f lux", motor.lux_right);
-    else result("light.front_right", "FAIL", "front right BH1750 (J8, 0x23 on I2C1) not answering");
-    if (motor.left_ok) result("light.front_left", "PASS", "%.0f lux", motor.lux_left);
-    else result("light.front_left", "FAIL", "front left BH1750 (J15, 0x5C on I2C1: ADDR to 3V3?) not answering");
+    // v2: the four wing sensors, each wing on its own software bus. A few rounds of reads, then judge each
+    for (int i = 0; i < 8; i++) {
+        winglight_poll();
+        wait_ms(20);
+    }
+    static const char *names[2][2] = {{"light.right_upper", "light.right_lower"}, {"light.left_upper", "light.left_lower"}};
+    static const char *where[2] = {"right wing, GP18 SDA / GP19 SCL", "left wing, GP16 SDA / GP17 SCL"};
+    for (int w = 0; w < 2; w++)
+        for (int k = 0; k < 2; k++) {
+            uint8_t a = k ? ADDR_BH_WING_LOWER : ADDR_BH_WING_UPPER;
+            if (!winglight.ok[w][k])
+                result(names[w][k], "FAIL", "BH1750 at 0x%02X (%s%s) not answering", a, where[w],
+                       k ? ": ADDR pin to 3V3?" : ": ADDR pin to GND?");
+            else if (winglight.raw[w][k] == 65535)
+                result(names[w][k], "WARN", "saturated (65535 counts): too bright, lower WING_BH_MTREG in config.h");
+            else
+                result(names[w][k], "PASS", "%.0f lux; cover it and run again: should drop", winglight.lux[w][k]);
+        }
 }
 
 static void judge_magnet(const char *name, uint8_t st, uint8_t agc, uint16_t mag, float angle_deg) {

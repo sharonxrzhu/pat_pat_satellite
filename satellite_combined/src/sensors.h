@@ -52,7 +52,7 @@ void sensors_body_zero(void);          // the body's angle here becomes 0
 bool sensors_body_reinit(void);        // look for the chip again and set it up (self-test, after re-plugging)
 // For the self-tests: is anything answering at this I2C0 address, read and write registers
 bool sensors_probe(uint8_t addr);
-bool i2c_bus_clear(unsigned sda, unsigned scl); // free a bus a chip is holding low; false: still stuck
+bool i2c_bus_clear(unsigned sda, unsigned scl); // free a bus a chip is holding low; false: still stuck (swi2c.c)
 extern uint32_t i2c0_baud;                      // I2C0 speed the SDK set
 bool sensors_read_regs(uint8_t addr, uint8_t reg, uint8_t *buf, int n);
 bool sensors_write_reg(uint8_t addr, uint8_t reg, uint8_t value);

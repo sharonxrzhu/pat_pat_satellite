@@ -62,31 +62,66 @@ static void plant_step(plant_t *p, float volts, float dt) {
     p->heading += p->body * dt;
 }
 
+// --- v2 light sensors: two on each wing tip, one at the rear --------------------------------------------------
+// Body frame: x forward (the nose), y to the left, z up; anticlockwise from above is positive. A wing at servo angle t
+// has its face normal tilted t upward about its hinge (the y axis).
 typedef struct {
-    float left, right, rear;
+    float x, y, z;
+} v3_t;
+
+static v3_t sun_dir(float az, float el) { // az + = to the left (anticlockwise), el + = up
+    return (v3_t){cosf(el) * cosf(az), cosf(el) * sinf(az), sinf(el)};
+}
+
+static float dot(v3_t a, v3_t b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+// wing 0 right, 1 left; upper 1 for the 0x23 sensor
+static v3_t sensor_normal(int wing, int upper, float wing_deg) {
+    float t = wing_deg * DEG, a = (upper ? 1.0f : -1.0f) * WING_SENSOR_TILT_DEG * DEG, c = WING_SENSOR_CANT_DEG * DEG;
+    v3_t face = {cosf(t), 0.0f, sinf(t)}, edge = {-sinf(t), 0.0f, cosf(t)};
+    float out = wing == 0 ? -1.0f : 1.0f; // toward that wing's tip
+    return (v3_t){cosf(c) * (cosf(a) * face.x + sinf(a) * edge.x), sinf(c) * out,
+                  cosf(c) * (cosf(a) * face.z + sinf(a) * edge.z)};
+}
+
+typedef struct {
+    wing_light_t right, left;
+    float rear;
 } lights_t;
 
-// Each sensor sees the bulb by a cosine, plus even room light, then rounds to whole counts.
-static float one_light(float angle, float sun, float room) {
-    float c = cosf(angle);
+// Each sensor sees the bulb by a cosine, plus even room light, then rounds to the BH1750's 4-lux low-res steps.
+static float one_light(v3_t n, v3_t s, float sun, float room) {
+    float c = dot(n, s);
     float lux = (c > 0 ? c * sun : 0) + room;
     lux *= 1.0f + noise(0.01f);
-    return roundf(lux * 1.2f) / 1.2f;
+    return roundf(lux * 1.2f / 4.0f) * 4.0f / 1.2f;
+}
+
+static lights_t lights_at(float az, float el, float wing_r, float wing_l, float sun, float room) {
+    v3_t s = sun_dir(az, el);
+    lights_t l;
+    l.right = (wing_light_t){one_light(sensor_normal(0, 1, wing_r), s, sun, room),
+                             one_light(sensor_normal(0, 0, wing_r), s, sun, room), true};
+    l.left = (wing_light_t){one_light(sensor_normal(1, 1, wing_l), s, sun, room),
+                            one_light(sensor_normal(1, 0, wing_l), s, sun, room), true};
+    l.rear = one_light((v3_t){-1.0f, 0.0f, 0.0f}, s, sun, room);
+    return l;
 }
 
 static lights_t lights(float sun_angle_from_nose, float sun, float room) {
-    lights_t l = {
-        one_light(sun_angle_from_nose - 45 * DEG, sun, room),
-        one_light(sun_angle_from_nose + 45 * DEG, sun, room),
-        one_light(sun_angle_from_nose - PI_F, sun, room),
-    };
-    return l;
+    return lights_at(sun_angle_from_nose, 0.0f, 0.0f, 0.0f, sun, room);
+}
+
+static sun_geom_t geom(void) {
+    return sun_geometry(WING_SENSOR_TILT_DEG, WING_SENSOR_CANT_DEG, DARK_LUX, WING_SENSOR_DARK_LUX);
 }
 
 static pointing_cfg_t default_cfg(void) {
     pointing_cfg_t c = {KP_ANGLE, KP_RATE, KI_RATE, MAX_RATE, SEARCH_RATE, LOCK_ENTER_DEG * DEG, LOCK_LEAVE_DEG * DEG,
                         BLEED_RATE, BODY_INERTIA, WHEEL_INERTIA,
-                        WHEEL_LIMIT_RPM * RPM_TO_RAD, DARK_LUX};
+                        WHEEL_LIMIT_RPM * RPM_TO_RAD};
     return c;
 }
 
@@ -99,7 +134,13 @@ typedef struct {
 } run_t;
 
 // sun_drift is rad/s, for a satellite going round the dome.
-static run_t fly(float start_deg, float seconds, plant_t p, float sun, float room, float sun_drift, bool quiet) {
+static wing_cfg_t wing_cfg(void);
+
+// el_deg: the light's height. With it non-zero the wings aim on their sensors too, as on the satellite, through a
+// servo that slews 500 deg/s, and the run also reports how far each wing ended from the light's height.
+static float wing_end_err;
+static run_t fly(float start_deg, float seconds, plant_t p, float sun, float room, float sun_drift, bool quiet,
+                 float el_deg) {
     pointing_t ctl;
     pointing_cfg_t cfg = default_cfg();
     pointing_init(&ctl, &cfg);
@@ -107,6 +148,15 @@ static run_t fly(float start_deg, float seconds, plant_t p, float sun, float roo
     motor_limits_t lim = {VBAT_NOMINAL / 1.732f * 0.95f, MOTOR_OHMS, MOTOR_MAX_AMPS, motor_lambda(MOTOR_KV)};
     float sun_angle = start_deg * DEG, wheel_cmd = 0, volts = 0, speed_est = 0;
     lights_t seen = lights(sun_angle, sun, room);
+    sun_geom_t g = geom();
+    sun_t est = sun_estimate(&seen.right, &seen.left, seen.rear, &g);
+    wing_cfg_t wc = wing_cfg();
+    wing_t wings[2];
+    float wing_at[2] = {0.0f, 0.0f}; // where the servos really are
+    for (int k = 0; k < 2; k++) {
+        wing_init(&wings[k], &wc);
+        if (el_deg != 0.0f) wing_start_sensed(&wings[k]);
+    }
     float gyro_bias = 0.002f;
     run_t r = {0, 0, 0, 0, 0};
     const float dt = 0.0005f;
@@ -115,7 +165,10 @@ static run_t fly(float start_deg, float seconds, plant_t p, float sun, float roo
     for (long i = 0; i < steps; i++) {
         float t = (float)i * dt;
         float err = wrap_pi(sun_angle + sun_drift * t - p.heading);
-        if (i % 40 == 0) seen = lights(err, sun, room); // sensors refresh every 20 ms
+        if (i % 40 == 0) { // sensors refresh every 20 ms
+            seen = lights_at(err, el_deg * DEG, wing_at[0], wing_at[1], sun, room);
+            est = sun_estimate(&seen.right, &seen.left, seen.rear, &g);
+        }
         if (i % 2 == 0) { // 1 kHz wheel loop
             float rel = p.wheel - p.body;
             float count = roundf(rel * 0.001f / RAD_PER_COUNT) * RAD_PER_COUNT / 0.001f; // encoder steps
@@ -123,8 +176,13 @@ static run_t fly(float start_deg, float seconds, plant_t p, float sun, float roo
             volts = wheel_pi_step(&pi, wheel_cmd, speed_est, 0.001f, &lim);
         }
         if (i % 20 == 0) { // 100 Hz pointing
-            float g = roundf((p.body + gyro_bias + noise(0.004f)) * 57.3f * 131.0f) / (57.3f * 131.0f);
-            wheel_cmd = pointing_step(&ctl, seen.left, seen.right, seen.rear, g, 0.01f);
+            float gy = roundf((p.body + gyro_bias + noise(0.004f)) * 57.3f * 131.0f) / (57.3f * 131.0f);
+            wheel_cmd = pointing_step(&ctl, &est, gy, 0.01f);
+            if (el_deg != 0.0f)
+                for (int k = 0; k < 2; k++) {
+                    float cmd = wing_step_sensed(&wings[k], est.tilt_ok[k], est.tilt[k] / DEG, 1000.0f, 0.01f);
+                    wing_at[k] += fmaxf(-5.0f, fminf(5.0f, cmd - wing_at[k])); // 500 deg/s
+                }
         }
         plant_step(&p, volts, dt);
         if (trace && i % 200 == 0)
@@ -139,6 +197,7 @@ static run_t fly(float start_deg, float seconds, plant_t p, float sun, float roo
     }
     r.final_err = wrap_pi(sun_angle + sun_drift * seconds - p.heading) / DEG;
     r.final_wheel = (p.wheel - p.body) / RPM_TO_RAD;
+    wing_end_err = fmaxf(fabsf(wing_at[0] - el_deg), fabsf(wing_at[1] - el_deg));
     (void)out_since; (void)quiet;
     return r;
 }
@@ -238,21 +297,83 @@ static void test_wheel_limit(void) {
     CHECK(pi.limited && pi.integral == 0, "no windup while clamped");
 }
 
+static wing_light_t wl(float u, float d) {
+    return (wing_light_t){u, d, true};
+}
+
 static void test_sun(void) {
-    printf("sun angle\n");
-    for (float a = -40; a <= 40; a += 5) {
-        float l = cosf((a - 45) * DEG) * 3000, r = cosf((a + 45) * DEG) * 3000;
-        sun_t s = sun_estimate(l, r, 0, DARK_LUX);
-        CHECK(s.view == SUN_AHEAD && fabsf(s.error / DEG - a) < 0.1f, "%f gives %f", a, s.error / DEG);
-        // With room light on all three, the rear sensor takes it back off
-        sun_t s2 = sun_estimate(l + 200, r + 200, 200, DARK_LUX);
-        CHECK(fabsf(s2.error / DEG - a) < 0.1f, "with room light %f gives %f", a, s2.error / DEG);
+    printf("sun angle from the wing sensors\n");
+    sun_geom_t g = geom();
+    srand(1);
+    // Wings flat, light level with them: both formulas are exact, so only the 4-lux steps and 1 % noise remain
+    for (float a = -60; a <= 60; a += 5) {
+        float worst = 0;
+        for (int k = 0; k < 20; k++) {
+            lights_t l = lights_at(a * DEG, 0, 0, 0, 3000, 0);
+            sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
+            CHECK(s.view == SUN_AHEAD, "%f: not ahead", a);
+            worst = fmaxf(worst, fabsf(s.error / DEG - a));
+            // With room light on all five, the dimmest one takes it back off
+            lights_t l2 = lights_at(a * DEG, 0, 0, 0, 3000, 200);
+            sun_t s2 = sun_estimate(&l2.right, &l2.left, l2.rear, &g);
+            worst = fmaxf(worst, fabsf(s2.error / DEG - a));
+        }
+        CHECK(worst < 2.0f, "yaw %.0f deg read up to %.1f deg off", a, worst);
     }
-    CHECK(sun_estimate(10, 12, 9, DARK_LUX).view == SUN_NONE, "dark room");
-    sun_t b = sun_estimate(800, 100, 2000, DARK_LUX);
-    CHECK(b.view == SUN_BEHIND && b.error > 0, "behind, left brighter");
-    b = sun_estimate(100, 800, 2000, DARK_LUX);
-    CHECK(b.view == SUN_BEHIND && b.error < 0, "behind, right brighter");
+    // Tilt: light straight ahead in yaw, above or below the flat wings
+    for (float e = -50; e <= 50; e += 5) {
+        lights_t l = lights_at(0, e * DEG, 0, 0, 3000, 100);
+        sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
+        for (int w = 0; w < 2; w++)
+            CHECK(s.tilt_ok[w] && fabsf(s.tilt[w] / DEG - e) < 1.5f, "tilt %.0f: wing %d read %.1f", e, w, s.tilt[w] / DEG);
+        CHECK(fabsf(s.error / DEG) < 1.5f, "tilt %.0f: yaw read %.1f", e, s.error / DEG);
+    }
+    // Wings turned to a light 30 deg up, which is also off to one side: the yaw gain drops as cos(30), the sign holds
+    for (float a = -40; a <= 40; a += 10) {
+        lights_t l = lights_at(a * DEG, 30 * DEG, 30, 30, 3000, 100);
+        sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
+        float got = s.error / DEG;
+        CHECK(a == 0 ? fabsf(got) < 1.5f : got * a > 0 && fabsf(got - a) < 0.25f * fabsf(a) + 1.5f,
+              "yaw %.0f with the light 30 deg up read %.1f", a, got);
+        for (int w = 0; w < 2; w++)
+            // the canted sensors couple some yaw into the tilt (9 deg at 40 deg of yaw); it fades as the body turns
+            CHECK(s.tilt_ok[w] && fabsf(s.tilt[w] / DEG) < 0.25f * fabsf(a) + 1.5f, "yaw %.0f, wings on the light: "
+                  "wing %d tilt %.1f", a, w, s.tilt[w] / DEG);
+    }
+    // A wing turned 20 deg below the light sees +20 deg of tilt error, the other wing on the light sees 0
+    lights_t l = lights_at(0, 25 * DEG, 5, 25, 3000, 100);
+    sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
+    CHECK(fabsf(s.tilt[0] / DEG - 20) < 1.5f && fabsf(s.tilt[1] / DEG) < 1.5f, "per-wing tilt %.1f %.1f",
+          s.tilt[0] / DEG, s.tilt[1] / DEG);
+    // Out to the side: the estimate saturates but keeps its sign, so the body still turns the right way. Past about
+    // 100 deg the rear sensor reads more and it counts as behind, still with the right side. Past about 112 deg no wing
+    // sensor sees the bulb at all, so there is no side to tell: the search then turns anticlockwise
+    for (float a = 60; a <= 110; a += 5) {
+        lights_t r = lights_at(a * DEG, 0, 0, 0, 3000, 100), lf = lights_at(-a * DEG, 0, 0, 0, 3000, 100);
+        sun_t sr = sun_estimate(&r.right, &r.left, r.rear, &g), sl = sun_estimate(&lf.right, &lf.left, lf.rear, &g);
+        CHECK(sr.error > 50 * DEG && (a < 95 ? sr.view == SUN_AHEAD : sr.view != SUN_NONE), "light %.0f deg left "
+              "read %.1f, view %d", a, sr.error / DEG, sr.view);
+        CHECK(sl.error < -50 * DEG && (a < 95 ? sl.view == SUN_AHEAD : sl.view != SUN_NONE), "light %.0f deg right "
+              "read %.1f, view %d", a, sl.error / DEG, sl.view);
+    }
+    wing_light_t dim = wl(10, 12);
+    CHECK(sun_estimate(&dim, &dim, 9, &g).view == SUN_NONE, "dark room");
+    // Behind: the rear sensor reads most; the sides still say which way to search
+    for (float a = 130; a <= 175; a += 15) {
+        lights_t bl = lights_at(a * DEG, 0, 0, 0, 3000, 100), br = lights_at(-a * DEG, 0, 0, 0, 3000, 100);
+        sun_t sb = sun_estimate(&bl.right, &bl.left, bl.rear, &g);
+        CHECK(sb.view == SUN_BEHIND && sb.error >= 0 && !sb.tilt_ok[0] && !sb.tilt_ok[1], "behind, %.0f left", a);
+        sb = sun_estimate(&br.right, &br.left, br.rear, &g);
+        CHECK(sb.view == SUN_BEHIND && sb.error <= 0, "behind, %.0f right", a);
+    }
+    wing_light_t lb = wl(800, 700), rb = wl(100, 100);
+    CHECK(sun_estimate(&rb, &lb, 2000, &g).error > 0, "behind, left brighter");
+    CHECK(sun_estimate(&lb, &rb, 2000, &g).error < 0, "behind, right brighter");
+    // A wing whose sensors failed does not aim
+    lights_t f = lights_at(10 * DEG, 10 * DEG, 0, 0, 3000, 100);
+    f.left.ok = false;
+    sun_t sf = sun_estimate(&f.right, &f.left, f.rear, &g);
+    CHECK(sf.tilt_ok[0] && !sf.tilt_ok[1], "failed left wing sensors still trusted");
 }
 
 static void report(const char *name, run_t r) {
@@ -264,26 +385,31 @@ typedef struct {
     const char *name;
     float start, seconds, scale_i, drag, ohms, sun, room, drift;
     float settle_limit, err_limit;
+    float el; // light's height, deg: with it set, the wings aim on their sensors during the run
 } scenario_t;
 
 static const scenario_t scenarios[] = {
-    {"sealed, 60 deg", 60, 40, 1, 1, 5, 3000, 100, 0, 8, 4},
-    {"sealed, -90 deg", -90, 40, 1, 1, 5, 3000, 100, 0, 8, 4},
-    {"seals out, 60 deg", 60, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4},
-    {"seals out, -90 deg", -90, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4},
-    {"seals out, sun behind", 170, 60, 1, 0.2f, 5, 3000, 100, 0, 15, 4},
+    {"sealed, 60 deg", 60, 40, 1, 1, 5, 3000, 100, 0, 8, 4, 0},
+    {"sealed, -90 deg", -90, 40, 1, 1, 5, 3000, 100, 0, 8, 4, 0},
+    {"seals out, 60 deg", 60, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4, 0},
+    {"seals out, -90 deg", -90, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4, 0},
+    {"seals out, sun behind", 170, 60, 1, 0.2f, 5, 3000, 100, 0, 15, 4, 0},
     // Sealed bearings eat wheel speed the whole turn: the wheel reaches its unload limit 25 deg short and has to bleed
     // down before finishing, about 21 s on the 3S pack. (On v1's 2S pack the motor ran out of voltage first: 28 s.)
-    {"sealed, sun behind", 170, 60, 1, 1, 5, 3000, 100, 0, 25, 4},
-    {"seals out, sun moves 3 deg/s", 10, 60, 1, 0.2f, 5, 3000, 100, 0.05f, 8, 6},
-    {"sealed, sun moves 0.5 deg/s", 10, 120, 1, 1, 5, 3000, 100, 0.0087f, 8, 6},
-    {"body inertia +50 %", 60, 40, 1.5f, 1, 5, 3000, 100, 0, 10, 4},
-    {"body inertia -40 %", 60, 40, 0.6f, 1, 5, 3000, 100, 0, 10, 4},
-    {"bearings 50 % stiffer", 60, 40, 1, 1.5f, 5, 3000, 100, 0, 10, 4},
-    {"bearings 20 x looser", 60, 40, 1, 0.05f, 5, 3000, 100, 0, 10, 4},
-    {"motor R 2.5 ohm", 60, 40, 1, 1, 2.5f, 3000, 100, 0, 10, 4},
-    {"motor R 10 ohm", 60, 40, 1, 1, 10, 3000, 100, 0, 10, 4},
-    {"weak bulb, bright room", 60, 40, 1, 1, 5, 300, 100, 0, 10, 4},
+    {"sealed, sun behind", 170, 60, 1, 1, 5, 3000, 100, 0, 25, 4, 0},
+    {"seals out, sun moves 3 deg/s", 10, 60, 1, 0.2f, 5, 3000, 100, 0.05f, 8, 6, 0},
+    {"sealed, sun moves 0.5 deg/s", 10, 120, 1, 1, 5, 3000, 100, 0.0087f, 8, 6, 0},
+    {"body inertia +50 %", 60, 40, 1.5f, 1, 5, 3000, 100, 0, 10, 4, 0},
+    {"body inertia -40 %", 60, 40, 0.6f, 1, 5, 3000, 100, 0, 10, 4, 0},
+    {"bearings 50 % stiffer", 60, 40, 1, 1.5f, 5, 3000, 100, 0, 10, 4, 0},
+    {"bearings 20 x looser", 60, 40, 1, 0.05f, 5, 3000, 100, 0, 10, 4, 0},
+    {"motor R 2.5 ohm", 60, 40, 1, 1, 2.5f, 3000, 100, 0, 10, 4, 0},
+    {"motor R 10 ohm", 60, 40, 1, 1, 10, 3000, 100, 0, 10, 4, 0},
+    {"weak bulb, bright room", 60, 40, 1, 1, 5, 300, 100, 0, 10, 4, 0},
+    // v2: the light above the satellite; the wings aim up at it on their own sensors while the body turns
+    {"light 30 deg up, wings aim", 60, 40, 1, 1, 5, 3000, 100, 0, 10, 4, 30},
+    {"light 45 deg up, seals out, -90", -90, 40, 1, 0.2f, 5, 3000, 100, 0, 10, 4, 45},
+    {"light 20 deg down, behind", 170, 60, 1, 0.2f, 5, 3000, 100, 0, 15, 4, -20},
 };
 
 static void test_closed_loop(void) {
@@ -292,8 +418,13 @@ static void test_closed_loop(void) {
         const scenario_t *c = &scenarios[i];
         for (int seed = 0; seed < 5; seed++) {
             srand(4760 + (unsigned)seed * 17);
-            run_t r = fly(c->start, c->seconds, plant(c->scale_i, c->drag, c->ohms), c->sun, c->room, c->drift, false);
+            run_t r = fly(c->start, c->seconds, plant(c->scale_i, c->drag, c->ohms), c->sun, c->room, c->drift, false,
+                          c->el);
             if (seed == 0) report(c->name, r);
+            if (c->el != 0.0f) {
+                if (seed == 0) printf("  %-36s wings ended %.1f deg from the light's height\n", "", wing_end_err);
+                CHECK(wing_end_err < 3.0f, "%s seed %d: wings %.1f deg off the light's height", c->name, seed, wing_end_err);
+            }
             CHECK(r.settle_s < c->settle_limit, "%s seed %d settled at %.1f s", c->name, seed, r.settle_s);
             CHECK(fabsf(r.final_err) < c->err_limit, "%s seed %d ended %.1f deg off", c->name, seed, r.final_err);
             CHECK(r.peak_wheel < 2300, "%s seed %d wheel hit %.0f rpm", c->name, seed, r.peak_wheel);
@@ -315,7 +446,8 @@ static wing_cfg_t wing_cfg(void) {
                         .start_step_deg = WING_START_STEP_DEG,
                         .min_step_deg = WING_MIN_STEP_DEG, .max_step_deg = WING_MAX_STEP_DEG,
                         .period_s = WING_PERIOD_S, .settle_s = WING_SETTLE_S, .dark_uw = WING_DARK_UW,
-                        .noise = WING_NOISE};
+                        .noise = WING_NOISE, .aim_gain = WING_AIM_GAIN, .aim_period_s = WING_AIM_PERIOD_S,
+                        .aim_deadband_deg = WING_AIM_DEADBAND_DEG, .fallback_s = WING_FALLBACK_S};
 }
 
 // sun2 takes over from sun at `switch_s` (pass a big number to keep one light)
@@ -374,12 +506,77 @@ static void test_wings(void) {
     }
 }
 
+// v2: a wing aiming on its own two sensors, which read the light's height above the wing's face with a little noise.
+// `ok_from`..`ok_to` is when the sensors work; `peak_uw` is what the cells make facing the light.
+typedef struct {
+    float err_after;   // mean |wing - light| over the window, deg
+    float travel;      // deg commanded over the window
+    wing_state_t state_end;
+} aim_run_t;
+
+static aim_run_t fly_aim(float light, float seconds, float bad_from, float bad_to, float peak_uw, float win_from,
+                         float win_to) {
+    wing_cfg_t cfg = wing_cfg();
+    wing_t w;
+    wing_init(&w, &cfg);
+    wing_start_sensed(&w);
+    float actual = 0.0f, dt = 1.0f / POINT_HZ, sum = 0.0f, travel = 0.0f, last = 0.0f;
+    int n = 0;
+    for (float t = 0.0f; t < seconds; t += dt) {
+        bool ok = !(t >= bad_from && t < bad_to);
+        float p = peak_uw * fmaxf(0.0f, cosf((actual - light) * DEG)) + noise(0.005f * peak_uw);
+        float cmd = wing_step_sensed(&w, ok, light - actual + noise(0.3f), fmaxf(p, 0.0f), dt);
+        actual += fmaxf(-5.0f, fminf(5.0f, cmd - actual));
+        if (t >= win_from && t < win_to) {
+            sum += fabsf(actual - light);
+            n++;
+            travel += fabsf(cmd - last);
+        }
+        last = cmd;
+    }
+    return (aim_run_t){n ? sum / (float)n : 0.0f, travel, w.state};
+}
+
+static void test_wing_aim(void) {
+    printf("solar wings: aiming on the wing's own light sensors, and falling back to power\n");
+    for (int seed = 0; seed < 5; seed++) {
+        srand(4760 + (unsigned)seed * 7);
+        const float lights_at_deg[] = {40.0f, -35.0f, 70.0f};
+        for (size_t i = 0; i < 3; i++) {
+            float L = lights_at_deg[i];
+            aim_run_t r = fly_aim(L, 10.0f, 99.0f, 99.0f, 500.0f, 2.0f, 10.0f);
+            if (seed == 0) printf("  light at %+3.0f deg: mean off %.2f deg from 2 s on, %.0f deg of servo travel\n", L,
+                                  r.err_after, r.travel);
+            CHECK(r.err_after < 1.5f && r.state_end == WING_AIM, "seed %d light %.0f: aimed %.1f deg off", seed, L,
+                  r.err_after);
+            CHECK(r.travel < 60.0f, "seed %d light %.0f: servo kept moving (%.0f deg)", seed, L, r.travel);
+        }
+        // A hand over the sensors for 0.3 s: holds, keeps aiming afterwards
+        aim_run_t blip = fly_aim(30.0f, 6.0f, 3.0f, 3.3f, 500.0f, 3.0f, 6.0f);
+        CHECK(blip.err_after < 1.5f && blip.state_end == WING_AIM, "seed %d: short dropout %.1f deg off", seed,
+              blip.err_after);
+        // Sensors dead from 5 s with the cells lit: power tracking from where it was
+        aim_run_t fb = fly_aim(30.0f, 40.0f, 5.0f, 99.0f, 500.0f, 20.0f, 40.0f);
+        if (seed == 0) printf("  sensors dead from 5 s: power tracking, mean off %.1f deg\n", fb.err_after);
+        CHECK(fb.state_end == WING_TRACK && fb.err_after < 8.0f, "seed %d: fallback state %d, %.1f deg off", seed,
+              fb.state_end, fb.err_after);
+        // ... and back to aiming when they read again
+        aim_run_t back = fly_aim(30.0f, 25.0f, 5.0f, 15.0f, 500.0f, 17.0f, 25.0f);
+        CHECK(back.state_end == WING_AIM && back.err_after < 1.5f, "seed %d: after the sensors came back, state %d, "
+              "%.1f deg off", seed, back.state_end, back.err_after);
+        // Sensors unusable and the cells dark (sun behind, lamp off): hold still
+        aim_run_t dark = fly_aim(30.0f, 20.0f, 3.0f, 99.0f, WING_DARK_UW * 0.5f, 10.0f, 20.0f);
+        CHECK(dark.state_end == WING_DARK && dark.travel < 0.01f, "seed %d: dark, state %d, moved %.1f deg", seed,
+              dark.state_end, dark.travel);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) { // test_logic <scenario number> prints one run in detail
         const scenario_t *c = &scenarios[atoi(argv[1])];
         trace = true;
         srand(4760);
-        fly(c->start, c->seconds, plant(c->scale_i, c->drag, c->ohms), c->sun, c->room, c->drift, false);
+        fly(c->start, c->seconds, plant(c->scale_i, c->drag, c->ohms), c->sun, c->room, c->drift, false, c->el);
         return 0;
     }
     srand(4760);
@@ -390,6 +587,7 @@ int main(int argc, char **argv) {
     test_sun();
     test_closed_loop();
     test_wings();
+    test_wing_aim();
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

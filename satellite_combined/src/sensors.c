@@ -463,32 +463,6 @@ void sensors_read_adc_all(void) {
 
 uint32_t i2c0_baud; // what the SDK actually set, for `status`
 
-// A chip cut off mid-read (reset, Wi-Fi update reboot) can hold SDA low for ever and block the bus.
-// Clock SCL until it lets go (at most 9 bits), then send a STOP. Returns false if SDA is still stuck.
-bool i2c_bus_clear(unsigned sda, unsigned scl) {
-    gpio_init(sda);
-    gpio_init(scl);
-    gpio_pull_up(sda);
-    gpio_pull_up(scl);
-    gpio_set_dir(sda, GPIO_IN);
-    gpio_set_dir(scl, GPIO_IN); // released: pulled high
-    sleep_us(10);
-    for (int i = 0; i < 9 && !gpio_get(sda); i++) {
-        gpio_put(scl, 0);
-        gpio_set_dir(scl, GPIO_OUT);
-        sleep_us(5);
-        gpio_set_dir(scl, GPIO_IN);
-        sleep_us(5);
-    }
-    // STOP: SDA low to high while SCL is high
-    gpio_put(sda, 0);
-    gpio_set_dir(sda, GPIO_OUT);
-    sleep_us(5);
-    gpio_set_dir(sda, GPIO_IN);
-    sleep_us(5);
-    return gpio_get(sda) && gpio_get(scl);
-}
-
 void sensors_init(void) {
     sensors.i2c0_clear = i2c_bus_clear(PIN_SDA0, PIN_SCL0);
     i2c0_baud = i2c_init(I2C_BUS, I2C0_HZ);

@@ -21,10 +21,6 @@
 #define AS5600_CONF 0x07
 #define AS5600_MAGNET_FOUND 0x20
 
-#define BH_POWER_ON 0x01
-#define BH_CONTINUOUS_LOW_RES 0x13 // new reading about every 16 ms
-#define BH_LUX_PER_COUNT (1.0f / 1.2f)
-#define BH_PERIOD_TICKS 100        // 20 ms at 5 kHz
 
 #define ALIGN_SETTLE_S 0.5f
 #define ALIGN_SWEEP_S 1.0f
@@ -137,19 +133,6 @@ static bool read_angle_after_status(uint16_t *raw) {
     return read_raw_angle(raw);
 }
 
-static bool light_setup(uint8_t addr) {
-    uint8_t on = BH_POWER_ON, mode = BH_CONTINUOUS_LOW_RES;
-    return i2c_write_timeout_us(I2C_BUS, addr, &on, 1, false, I2C_TIMEOUT_US) == 1 &&
-           i2c_write_timeout_us(I2C_BUS, addr, &mode, 1, false, I2C_TIMEOUT_US) == 1;
-}
-
-static bool light_read(uint8_t addr, volatile float *lux) {
-    uint8_t b[2];
-    if (i2c_read_timeout_us(I2C_BUS, addr, b, 2, false, I2C_TIMEOUT_US) != 2) return false;
-    *lux = (float)((b[0] << 8) | b[1]) * BH_LUX_PER_COUNT;
-    return true;
-}
-
 // --- The loop ---------------------------------------------------------------------------------------
 
 typedef enum { ALIGN_START, ALIGN_SWEEP, ALIGN_END, ALIGN_ZERO } align_step_t;
@@ -164,7 +147,6 @@ static struct {
     uint64_t last_read_us;
     float wrong_time, wrong_from; // runaway check
     int divider;
-    uint32_t light_tick;
     uint32_t magnet_tick; // counts to a second, then the magnet check runs (steps 1-3)
     int magnet_step;
     int32_t pos, pos_lo, pos_hi; // encoder counts summed, and their range this second, for the jitter
@@ -294,13 +276,6 @@ static void align_tick(void) {
     }
 }
 
-static void lights_tick(void) {
-    if (m.light_tick == 0 && !(motor.left_ok = light_read(ADDR_BH_FRONT_LEFT, &motor.lux_left))) motor.light_errors[0]++;
-    if (m.light_tick == BH_PERIOD_TICKS / 2 && !(motor.right_ok = light_read(ADDR_BH_FRONT_RIGHT, &motor.lux_right)))
-        motor.light_errors[1]++;
-    if (++m.light_tick >= BH_PERIOD_TICKS) m.light_tick = 0;
-}
-
 // Done here, not from core 0, so that only this core ever writes the state. Starts over from a fresh
 // alignment, since whatever went wrong may have moved something.
 static void clear_fault(void) {
@@ -339,8 +314,7 @@ static void tick(void) {
     uint16_t raw;
     bool got = false, skipped = false;
     if (m.have_angle) {
-        if (m.magnet_step == 0 && ++m.magnet_tick >= 1000000 / FOC_PERIOD_US && motor.state != MOTOR_ALIGN &&
-            m.light_tick == BH_PERIOD_TICKS / 4) { // clear of both light reads
+        if (m.magnet_step == 0 && ++m.magnet_tick >= 1000000 / FOC_PERIOD_US && motor.state != MOTOR_ALIGN) {
             m.magnet_tick = 0;
             m.magnet_step = 1;
         }
@@ -435,7 +409,6 @@ static void tick(void) {
         m.divider = 0;
         speed_loop();
     }
-    lights_tick();
 }
 
 static void core1_main(void) {
@@ -475,7 +448,7 @@ void motor_start(void) {
     pwm_setup();
 
     motor.i2c1_clear = i2c_bus_clear(PIN_SDA1, PIN_SCL1);
-    motor.i2c1_baud = i2c_init(I2C_BUS, I2C1_HZ); // I2C1_HZ in config.h: the BH1750s share the bus and top out at 400k
+    motor.i2c1_baud = i2c_init(I2C_BUS, I2C1_HZ); // I2C1_HZ in config.h. v2: only the AS5600 on this bus
     gpio_set_function(PIN_SDA1, GPIO_FUNC_I2C);
     gpio_set_function(PIN_SCL1, GPIO_FUNC_I2C);
     gpio_pull_up(PIN_SDA1); // weak backup for boards without their own pull-ups
@@ -499,8 +472,6 @@ void motor_start(void) {
     if (encoder_ok) motor.fault = FAULT_NONE; // a retry that worked clears an earlier "no magnet"
     m.last_raw = m.raw;
     m.have_angle = encoder_ok;
-    motor.left_ok = light_setup(ADDR_BH_FRONT_LEFT);
-    motor.right_ok = light_setup(ADDR_BH_FRONT_RIGHT);
     if (!encoder_ok) {
         motor.fault = motor.fault == FAULT_NONE ? FAULT_NO_ENCODER : motor.fault;
         motor.state = MOTOR_FAULT;

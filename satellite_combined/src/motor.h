@@ -1,5 +1,5 @@
-// The motor loop. It owns core 1 and the I2C1 bus (AS5600 and the two front light sensors), because a
-// bus can only be used from one core at a time and the motor must never wait for core 0.
+// The motor loop. It owns core 1 and the I2C1 bus (v2: only the wheel's AS5600 on it), because a bus can only be
+// used from one core at a time and the motor must never wait for core 0.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -41,8 +41,6 @@ typedef struct {
     volatile motor_fault_t fault;
     volatile float speed;   // wheel speed relative to the body, rad/s, encoder counting up is positive
     volatile float volts;   // q-axis volts now
-    volatile float lux_left, lux_right;
-    volatile bool left_ok, right_ok;
     volatile int pole_pairs_seen; // what alignment measured
     volatile int direction;
     volatile uint32_t ticks;
@@ -54,7 +52,6 @@ typedef struct {
     volatile uint16_t enc_raw;     // last AS5600 raw angle, 0-4095
     volatile int16_t enc_jitter;   // counts the angle wandered over the last second with the wheel still; -1 turning
     volatile uint32_t enc_errors;  // failed encoder reads since power-on
-    volatile uint32_t light_errors[2]; // failed front light reads since power-on: left, right
     uint32_t i2c1_baud; // I2C1 speed the SDK set
     bool i2c1_clear;    // SDA and SCL both high at start-up
     volatile uint32_t overruns;

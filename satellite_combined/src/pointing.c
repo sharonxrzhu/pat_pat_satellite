@@ -14,17 +14,37 @@
 #define UNLOAD_STOP 0.4f   // of the wheel limit: enough room to steer again
 #define MAX_PUSH 8.0f    // rad/s^2, the most the rate loop's memory can hold
 
-sun_t sun_estimate(float left, float right, float rear, float dark_lux) {
-    sun_t s = {SUN_NONE, 0.0f};
-    float front = left > right ? left : right;
-    if ((front > rear ? front : rear) < dark_lux) return s;
+sun_geom_t sun_geometry(float tilt_deg, float cant_deg, float dark_lux, float wing_dark_lux) {
+    float t = tilt_deg * PI_F / 180.0f, c = cant_deg * PI_F / 180.0f;
+    sun_geom_t g = {tanf(t), tanf(c) / cosf(t), dark_lux, wing_dark_lux};
+    return g;
+}
 
-    float room = rear;
-    if (left < room) room = left;
-    if (right < room) room = right;
+static float maxf(float a, float b) {
+    return a > b ? a : b;
+}
 
-    s.error = atan2f(left - right, (left - room) + (right - room));
+static float minf(float a, float b) {
+    return a < b ? a : b;
+}
+
+sun_t sun_estimate(const wing_light_t *right, const wing_light_t *left, float rear, const sun_geom_t *g) {
+    sun_t s = {SUN_NONE, 0.0f, {0.0f, 0.0f}, {false, false}};
+    float front = maxf(maxf(right->upper, right->lower), maxf(left->upper, left->lower));
+    if (maxf(front, rear) < g->dark_lux) return s;
+
+    float room = minf(rear, minf(minf(right->upper, right->lower), minf(left->upper, left->lower)));
+    const wing_light_t *w[2] = {right, left};
+    float sum[2];
+    for (int i = 0; i < 2; i++) {
+        float u = w[i]->upper - room, d = w[i]->lower - room;
+        sum[i] = u + d;
+        s.tilt_ok[i] = w[i]->ok && sum[i] >= g->wing_dark_lux;
+        if (s.tilt_ok[i]) s.tilt[i] = atan2f(u - d, sum[i] * g->tilt_tan);
+    }
+    s.error = atan2f(sum[1] - sum[0], (sum[0] + sum[1]) * g->yaw_k);
     s.view = rear > front ? SUN_BEHIND : SUN_AHEAD;
+    if (s.view == SUN_BEHIND) s.tilt_ok[0] = s.tilt_ok[1] = false;
     return s;
 }
 
@@ -35,8 +55,7 @@ void pointing_init(pointing_t *p, const pointing_cfg_t *cfg) {
 
 void pointing_reset(pointing_t *p, float wheel_speed) {
     p->state = POINT_SEARCH;
-    p->sun.view = SUN_NONE;
-    p->sun.error = 0.0f;
+    p->sun = (sun_t){SUN_NONE, 0.0f, {0.0f, 0.0f}, {false, false}};
     p->wheel_cmd = wheel_speed;
     p->rate_cmd = 0.0f;
     p->rate_integral = 0.0f;
@@ -89,9 +108,9 @@ static void bleed_wheel(pointing_t *p, float gyro, float dt) {
     p->wheel_cmd -= clampf(p->wheel_cmd, -step, step);
 }
 
-float pointing_step(pointing_t *p, float left, float right, float rear, float gyro, float dt) {
+float pointing_step(pointing_t *p, const sun_t *sun, float gyro, float dt) {
     const pointing_cfg_t *c = &p->cfg;
-    p->sun = sun_estimate(left, right, rear, c->dark_lux);
+    p->sun = *sun;
     p->rate_cmd = choose_rate(p);
 
     if (p->state == POINT_TURN && fabsf(p->wheel_cmd) > UNLOAD_START * c->wheel_limit) {
