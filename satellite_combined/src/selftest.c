@@ -27,6 +27,7 @@
 
 static int n_pass, n_fail, n_warn, n_look;
 
+static void result(const char *name, const char *verdict, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void result(const char *name, const char *verdict, const char *fmt, ...) {
     char detail[160];
     va_list ap;
@@ -491,6 +492,32 @@ bool selftest_run(const char *which, const selftest_ctx_t *ctx) {
     if (!known) printf("TEST UNKNOWN %s\n", which);
     printf("TEST END pass=%d fail=%d warn=%d look=%d\n", n_pass, n_fail, n_warn, n_look);
     return known;
+}
+
+void selftest_begin(const char *name) {
+    n_pass = n_fail = n_warn = n_look = 0;
+    printf("TEST BEGIN %s\n", name);
+}
+
+void selftest_result(const char *name, const char *verdict, const char *fmt, ...) {
+    char detail[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(detail, sizeof detail, fmt, ap);
+    va_end(ap);
+    result(name, verdict, "%s", detail);
+}
+
+void selftest_end(void) {
+    printf("TEST END pass=%d fail=%d warn=%d look=%d\n", n_pass, n_fail, n_warn, n_look);
+}
+
+void selftest_wait_ms(uint32_t ms) {
+    wait_ms(ms);
+}
+
+int selftest_failed(void) {
+    return n_fail;
 }
 
 void selftest_list(void) {

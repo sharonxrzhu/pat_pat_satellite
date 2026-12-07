@@ -27,6 +27,9 @@ add_executable(satellite
     src/winglight.c
     src/vbatt.c
     src/hud.c
+    src/ident.c
+    src/calstore.c
+    src/calib.c
     # [combined]
     ours/remote_link.c
     ours/drive.c

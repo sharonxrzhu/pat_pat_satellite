@@ -5,6 +5,7 @@
 // The ground station reads these lines; over USB they are plain text.
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef struct {
     bool idle;        // nothing running: no wheel, no pointing
@@ -16,3 +17,10 @@ typedef struct {
 // driver, wifi, and the two that move: servos, wheel. Returns false if `which` is unknown.
 bool selftest_run(const char *which, const selftest_ctx_t *ctx);
 void selftest_list(void);
+
+// For other routines that report the same way (calib.c: `cal`, `id`): TEST BEGIN, one line per check, TEST END
+void selftest_begin(const char *name);
+void selftest_result(const char *name, const char *verdict, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+void selftest_end(void);
+void selftest_wait_ms(uint32_t ms); // keeps the link and core 1's watchdog going
+int selftest_failed(void);          // FAILs since selftest_begin

@@ -149,17 +149,21 @@ static bool read_raw_gyro(float *dps) {
     return true;
 }
 
-void sensors_calibrate_gyro(void) {
-    float sum = 0.0f, dps;
+float sensors_calibrate_gyro(void) {
+    float sum = 0.0f, sum2 = 0.0f, dps;
     int n = 0;
     for (int i = 0; i < 200; i++) {
         if (read_raw_gyro(&dps)) {
             sum += dps;
+            sum2 += dps * dps;
             n++;
         }
         sleep_ms(5);
     }
-    sensors.gyro_bias = n > 0 ? sum / (float)n * DEG_TO_RAD : 0.0f;
+    if (n == 0) return -1.0f;
+    float mean = sum / (float)n;
+    sensors.gyro_bias = mean * DEG_TO_RAD;
+    return sqrtf(fmaxf(sum2 / (float)n - mean * mean, 0.0f));
 }
 
 static bool gyro_setup(void) {
@@ -303,6 +307,7 @@ static void cal_finish(void) {
     printf("calbody: done, %d readings over %.0f deg, fit within %.1f deg, chip axes %c%c. 0 deg is where it "
            "started\n", n, fabsf(turned) * 57.2958f, err, "XYZ"[c.ax], "XYZ"[c.ay]);
     sensors_body_cal_print();
+    printf("calbody: `cal save` keeps it in flash; `cal` then checks the gyro against it\n");
 }
 
 void sensors_read_body(void) {
@@ -366,6 +371,14 @@ bool sensors_body_cal_load(const float v[9]) {
     if (!(c.w00 * c.w11 - c.w01 * c.w01 > 0)) return false; // must squash onto a circle, not a line
     body_cal = c;
     sensors.body_cal = true;
+    return true;
+}
+
+bool sensors_body_cal_get(float v[9]) {
+    if (!sensors.body_cal) return false;
+    float x[9] = {(float)body_cal.ax, (float)body_cal.ay, body_cal.cx, body_cal.cy, body_cal.w00, body_cal.w01,
+                  body_cal.w11, body_cal.sign, body_cal.zero};
+    memcpy(v, x, sizeof x);
     return true;
 }
 

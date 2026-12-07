@@ -9,3 +9,7 @@
 #include <stdint.h>
 
 void hud_battery(uint8_t *frame, float pct, bool charging, uint32_t ms);
+
+// Text in the same 3 x 5 font, on a black margin: digits, '%', and the letters A C D E L N '?' (others are left blank).
+// Used for "CAL NEEDED" at the top left until `cal` has been run on this satellite.
+void hud_text(uint8_t *frame, int x, int y, const char *text);

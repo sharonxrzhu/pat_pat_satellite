@@ -88,11 +88,18 @@
 // -1 if that wing's upper and lower sensors (0x23 / 0x5C) went on the other way round. NOT checked on hardware yet
 #define WING_TILT_SIGN_RIGHT 1.0f
 #define WING_TILT_SIGN_LEFT 1.0f
-#define GYRO_SIGN -1.0f // +1 if turning the satellite anticlockwise from above reads positive. Measured 2026-12-07:
-                        // clockwise read positive on this satellite, so -1
-#define GYRO_SCALE 1.0764f // full hand turns against a marker read 335.3 and 333.6 deg for 360: this gyro reads 7 % low
-#define WHEEL_SIGN -1.0f // +1 if the encoder counts up when the wheel turns anticlockwise seen from above.
-                         // Measured 2026-12-07 by hand: anticlockwise counted down, so -1
+// v2: these three are the defaults. `cal` measures them (gyro against the bottom compass, wheel against the body's
+// reaction) and saves them to flash; at power-on the saved ones replace these (calib.c). `cal show` prints both.
+#define GYRO_SIGN_DEFAULT -1.0f // +1 if turning the satellite anticlockwise from above reads positive. Measured
+                                // 2026-12-07: clockwise read positive on this satellite, so -1
+#define GYRO_SCALE_DEFAULT 1.0764f // full hand turns against a marker read 335.3 and 333.6 deg for 360: 7 % low
+#define WHEEL_SIGN_DEFAULT -1.0f // +1 if the encoder counts up when the wheel turns anticlockwise seen from above.
+                                 // Measured 2026-12-07 by hand: anticlockwise counted down, so -1
+// What the firmware uses: the defaults above, or what `cal` saved
+extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
+#define GYRO_SIGN cal_gyro_sign
+#define GYRO_SCALE cal_gyro_scale
+#define WHEEL_SIGN cal_wheel_sign
 
 // Bottom compass calibration. `calbody` measures it and prints a "BODYCAL ..." line; the ground station keeps that
 // and sends it back each time it connects. To keep it with no station, paste the numbers after "BODYCAL v1" here:
@@ -170,6 +177,15 @@
 // --- Eyes ------------------------------------------------------------------------------------------
 #define STARTLED_RPM 1500.0f   // wheel faster than this: big round eyes
 #define WORRIED_AFTER_MS 10000 // searching this long with no light found: worried eyes
+
+// --- Calibration (`cal`, calib.c) and system ID (`id inertia`, `id drag`) -----------------------------------------
+#define CAL_PULSE_RPM 150.0f    // the gentle wheel pulse: up to this and back, about 40 deg of body turn with seals out
+#define CAL_PULSE_MS 300        // held this long at the top
+#define CAL_STILL_NOISE_DPS 0.5f // gyro noise over this while "at rest": something is moving
+#define ID_STEP_RPM 150.0f      // id inertia's wheel step. Body rate stays under the gyro's 250 deg/s range
+#define ID_DRAG_RPM 200.0f      // id drag's wheel step, then the coast-down
+#define ID_STILL_RAD_S 0.03f    // body slower than this counts as stopped (the bearing sticks)
+#define ID_MAX_BODY_DPS 230.0f  // the body faster than this: abort, the gyro is about to saturate
 
 // --- Virtual battery (vbatt.c): the wings' power charges a pretend battery, shown top right on the OLED ---------------
 // ASSUMED, to be tuned under the bulb. The brief suggested 0.1 Wh, but two wings under a halogen bulb make tens of mW

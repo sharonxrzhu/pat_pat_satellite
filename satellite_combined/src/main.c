@@ -22,6 +22,7 @@
 #include "selftest.h"
 #include "sensors.h"
 #include "servos.h"
+#include "calib.h"
 #include "hud.h"
 #include "vbatt.h"
 #include "winglight.h"
@@ -217,6 +218,9 @@ static void print_status(void) {
     printf("virtual battery %.0f%% (%.2f of %.2f J), wings %.1f mW in, %.1f mW load%s%s\n", vbatt_pct(&vbatt),
            vbatt.energy_j, vbatt.capacity_j, vbatt.in_w * 1e3f, vbatt.load_w * 1e3f,
            vbatt_charging(&vbatt) ? ", charging" : "", vbatt_low ? ", low: tired face" : "");
+    printf("calibration: %s%s; GYRO_SIGN %+.0f, GYRO_SCALE %.4f, WHEEL_SIGN %+.0f (`cal show`)\n",
+           cal_state.saved ? "saved in flash" : "nothing saved, config.h values", cal_state.needed ? ", CAL NEEDED" : "",
+           GYRO_SIGN, GYRO_SCALE, WHEEL_SIGN);
     printf("alignment: %d pole pairs, direction %d\n", motor.pole_pairs_seen, motor.direction);
     printf("encoder: magnet %s%s%s, agc %u of 128 (best near 64), magnitude %u\n", (motor.enc_status & 0x20) ? "found" : "not found",
            (motor.enc_status & 0x10) ? ", too weak (move closer)" : "", (motor.enc_status & 0x08) ? ", too strong (move away)" : "",
@@ -393,6 +397,15 @@ static void run_command(char *line) {
                                   .vbat = VBAT_SENSE ? battery_volts() : VBAT_NOMINAL}; // [combined] no divider: assume the pack is on
             selftest_run(arg, &ctx);
         }
+    } else if (!strcmp(word, "cal") || !strcmp(word, "id")) { // calibration and system ID (calib.c): the wheel moves
+        if (mode != MODE_IDLE) {
+            printf("refused: `stop` first\n");
+        } else {
+            selftest_ctx_t ctx = {.idle = true, .wings_limp = !servos_live[0] && !servos_live[1],
+                                  .vbat = VBAT_SENSE ? battery_volts() : VBAT_NOMINAL};
+            if (word[0] == 'c') calib_command(arg, &ctx);
+            else ident_command(arg, &ctx);
+        }
     } else if (!strcmp(word, "wifi")) {
         link_print_status();
     } else if (!strcmp(word, "mood")) {
@@ -432,7 +445,7 @@ static void run_command(char *line) {
         printf("commands: status, point, wheel <rpm>, stop, wings on|off, solar on|off, wing r|l <deg>, clear, log on|off, "
                "calgyro, calbody [zero|done|stop], bodycal [numbers], beep [ms], set <name> <value>, test [name], tele on [hz]|off, wifi, ota, ping, "
                "mood <idle|search|turn|happy|worried|startled|tired|fault|auto>, screen on [hz]|off, face xinrong|nina, turn <deg/s>|off, "
-               "vbatt [pct], hud on|off\n");
+               "vbatt [pct], hud on|off, cal [still|show|save|forget], id inertia|drag\n");
     }
 }
 
@@ -789,7 +802,7 @@ static void tele_line(uint32_t ms) {
            "\"loop_us\":%lu,\"late\":%lu,\"mood\":\"%s\","
            "\"turn\":%.1f,\"solar\":%d,\"compass\":%d,\"vbat_sense\":%d,\"tired\":%.0f,\"is_tired\":%d,"
            "\"remote\":%d,\"face\":\"%s\",\"vbatt\":%.1f,\"vb_in_mw\":%.2f,\"vb_load_mw\":%.2f,\"vb_charging\":%d,"
-           "\"vb_low\":%d}\n",
+           "\"vb_low\":%d,\"cal_needed\":%d}\n",
            (unsigned long)ms, mode_names[mode], point_names[point.state], state_names[motor.state],
            motor_fault_name(motor.fault), point.sun.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN,
            motor.speed * WHEEL_SIGN * RAD_TO_RPM, motor.target * WHEEL_SIGN * RAD_TO_RPM, motor.volts,
@@ -802,7 +815,7 @@ static void tele_line(uint32_t ms) {
            sensors.oled_ok, sensors.body_ok, (unsigned long)motor.worst_tick_us, (unsigned long)motor.overruns,
            eyes_mood_names[current_mood], remote_rate * RAD_TO_DEG, sensors.solar_on, BODY_COMPASS, VBAT_SENSE,
            tiredness, tired, REMOTE_ENABLE, nina_eyes ? "nina" : "xinrong", vbatt_pct(&vbatt), vbatt.in_w * 1e3f,
-           vbatt.load_w * 1e3f, vbatt_charging(&vbatt), vbatt_low);
+           vbatt.load_w * 1e3f, vbatt_charging(&vbatt), vbatt_low, cal_state.needed);
 }
 
 static const char *read_reset_reason(void) {
@@ -833,7 +846,10 @@ static void health_line(uint32_t ms) {
            "\"enc\":{\"jit\":%d,\"raw\":%u,\"err\":%lu,\"status\":%u,\"agc\":%u,\"mag\":%u,\"pp\":%d,\"pp_want\":%d},"
            "\"drv\":{\"nft\":%d,\"en\":%d,\"fault_rpm\":%.0f},\"core1\":{\"ticks\":%lu,\"worst\":%lu,\"late\":%lu},"
            "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oled_err\":%lu,\"touch\":%d,\"pats\":%lu,"
-           "\"wifi\":{\"mode\":\"%s\",\"rssi\":%d,\"client\":%d,\"dropped\":%lu},\"ble\":%d,\"ota\":%d}\n",
+           "\"wifi\":{\"mode\":\"%s\",\"rssi\":%d,\"client\":%d,\"dropped\":%lu},\"ble\":%d,\"ota\":%d,"
+           "\"cal\":{\"saved\":%d,\"needed\":%d,\"have\":%lu,\"last\":\"%s\",\"gyro_sign\":%.0f,\"gyro_scale\":%.4f,"
+           "\"wheel_sign\":%.0f,\"defaults\":[%.0f,%.4f,%.0f],\"j_body\":%.3g,\"drag_mnm\":%.2f},"
+           "\"compass\":{\"on\":%d,\"ok\":%d,\"chip\":\"%s\",\"cal\":%d,\"deg\":%.1f,\"gauss\":%.2f,\"sat\":%d}}\n",
            (unsigned long)(ms / 1000), reset_reason, (unsigned long)i2c0_baud, (unsigned long)motor.i2c1_baud,
            sensors.i2c0_clear, motor.i2c1_clear, sensors.gyro_ok, sensors.gyro_raw, (unsigned long)sensors.gyro_same,
            (unsigned long)sensors.gyro_errors, (unsigned long)sensors.gyro_reinits, sensors.gyro_bias * RAD_TO_DEG, sensors.rear_ok, sensors.rear_raw,
@@ -845,7 +861,11 @@ static void health_line(uint32_t ms) {
            motor.fault_speed * WHEEL_SIGN * RAD_TO_RPM, (unsigned long)motor.ticks, (unsigned long)motor.worst_tick_us,
            (unsigned long)motor.overruns, servos_live[0], servos_live[1], sensors.wing_right_clipped,
            sensors.wing_left_clipped, sensors.oled_ok, (unsigned long)sensors.oled_errors, gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
-           link_rssi(), link_client(), link_dropped(), ble_connected(), ota_busy());
+           link_rssi(), link_client(), link_dropped(), ble_connected(), ota_busy(), cal_state.saved, cal_state.needed,
+           (unsigned long)cal_state.have, cal_state.last, GYRO_SIGN, GYRO_SCALE, WHEEL_SIGN, GYRO_SIGN_DEFAULT,
+           GYRO_SCALE_DEFAULT, WHEEL_SIGN_DEFAULT, cal_state.j_body, cal_state.drag_nm * 1e3f, BODY_COMPASS,
+           sensors.body_ok, sensors.body_chip ? sensors.body_chip : "none", sensors.body_cal,
+           sensors.body_angle * RAD_TO_DEG, sensors.body_gauss, sensors.body_saturated);
 }
 
 int main(void) {
@@ -859,6 +879,7 @@ int main(void) {
     sleep_ms(500); // let the sensors power up
 
     sensors_init();
+    calib_boot();     // v2: the calibration saved in flash by `cal`, before anything reads the gyro
     winglight_init(); // v2: the four wing light sensors, GP16-19
     motor_start();
     servos_init(); // after the motor, so its own PWM slices are already set up
@@ -905,9 +926,13 @@ int main(void) {
     eyes_draw(frame, MOOD_IDLE, 0.0f, to_ms_since_boot(get_absolute_time()));
     for (int page = 0; page < 8; page++) oled_send_page(frame, page);
 
-    sensors_calibrate_gyro();
+    calib_boot_bias(sensors_calibrate_gyro());
     sensors_read_adc_all();
     print_status();
+    if (!cal_state.saved) { // first power-on: the checks that move nothing, then wait for `cal` (CAL NEEDED on screen)
+        selftest_ctx_t ctx = {.idle = true, .wings_limp = true, .vbat = VBAT_SENSE ? battery_volts() : VBAT_NOMINAL};
+        calib_command("still", &ctx);
+    }
 
 #if AUTO_POINT
     sleep_ms(2000);
@@ -945,6 +970,7 @@ int main(void) {
             eyes_draw(frame, current_mood, point.sun.error / 0.8f, ms);
             if (!nina_eyes) face_copy_frame(frame); // [combined] show Xinrong's face
             if (hud_on) hud_battery(frame, vbatt_pct(&vbatt), vbatt_charging(&vbatt), ms);
+            if (cal_state.needed && (ms / 700) % 2) hud_text(frame, 1, 1, "CAL NEEDED"); // blinks until `cal`
             static uint32_t last_screen;
             if (screen_period_ms && ms - last_screen >= (uint32_t)screen_period_ms) {
                 last_screen = ms;

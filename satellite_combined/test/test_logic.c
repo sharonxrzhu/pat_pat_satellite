@@ -9,6 +9,7 @@
 
 #include "../src/config.h"
 #include "../src/foc_math.h"
+#include "../src/ident.h"
 #include "../src/pointing.h"
 #include "../src/vbatt.h"
 #include "../src/wings.h"
@@ -600,6 +601,102 @@ static void test_vbatt(void) {
     CHECK(fabsf(vbatt_pct(&b) - 40.0f) < 1e-3f, "set 40 %%");
 }
 
+// --- cal and id, on the same plant ---------------------------------------------------------------------------
+// A wheel speed step under the firmware's own wheel loop, recorded at 100 Hz the way calib.c records it: the
+// encoder's speed (relative to the body) and the gyro (with its noise and steps). Afterwards the wheel is held at the
+// new speed while the body coasts to a stop on the stand's drag.
+#define TRACE_N 1000
+static float tr_t[TRACE_N], tr_rel[TRACE_N], tr_body[TRACE_N], tr_angle[TRACE_N];
+
+// down_s > 0: the wheel goes back to 0 at that time (the cal pulse)
+static int record_step(plant_t p, float step_rpm, float seconds, float down_s) {
+    wheel_pi_t pi = {WHEEL_KP, WHEEL_KI, 0, false};
+    motor_limits_t lim = {VBAT_NOMINAL / 1.732f * 0.95f, MOTOR_OHMS, MOTOR_MAX_AMPS, motor_lambda(MOTOR_KV)};
+    const float dt = 0.0005f;
+    float speed_est = 0, volts = 0, target = 0;
+    int n = 0;
+    for (long i = 0; i < (long)(seconds / dt) && n < TRACE_N; i++) {
+        float t = (float)i * dt;
+        target = t >= 0.5f && (down_s <= 0.0f || t < down_s) ? step_rpm * RPM_TO_RAD : 0.0f;
+        if (i % 2 == 0) {
+            float rel = p.wheel - p.body;
+            float count = roundf(rel * 0.001f / RAD_PER_COUNT) * RAD_PER_COUNT / 0.001f;
+            speed_est += 0.2f * (count - speed_est);
+            volts = wheel_pi_step(&pi, target, speed_est, 0.001f, &lim);
+        }
+        if (i % 20 == 0) {
+            tr_t[n] = t;
+            tr_rel[n] = speed_est;
+            tr_body[n] = roundf((p.body + noise(0.004f)) * 57.3f * 131.0f) / (57.3f * 131.0f);
+            tr_angle[n] = p.heading;
+            n++;
+        }
+        plant_step(&p, volts, dt);
+    }
+    return n;
+}
+
+static void test_ident(void) {
+    printf("cal and id maths, on the plant\n");
+    float sign, scale;
+    // The gyro reads 7 % low and backwards (as v1's did): the compass's turn gives both back
+    CHECK(ident_gyro_from_turn(-1.0f / 1.0764f, 1.0f, 0.2f, &sign, &scale) && sign == -1.0f &&
+          fabsf(scale - 1.0764f) < 1e-4f, "gyro sign %.0f scale %.4f", sign, scale);
+    CHECK(!ident_gyro_from_turn(0.05f, 0.05f, 0.2f, &sign, &scale), "too small a turn is refused");
+    CHECK(ident_wheel_sign(50.0f, -0.5f, 5.0f, 0.1f) == 1.0f, "encoder up, body clockwise: wheel anticlockwise is up");
+    CHECK(ident_wheel_sign(50.0f, 0.5f, 5.0f, 0.1f) == -1.0f, "encoder up, body anticlockwise: WHEEL_SIGN -1");
+    CHECK(ident_wheel_sign(1.0f, 0.5f, 5.0f, 0.1f) == 0.0f, "too small to tell");
+
+    // A calibration pulse on the plant: the body's turn by the gyro (raw) and by its true heading agree
+    srand(77);
+    for (int k = 0; k < 2; k++) {
+        float drag = k ? 0.2f : 1.0f;
+        int n = record_step(plant(1, drag, MOTOR_OHMS), CAL_PULSE_RPM, 3.0f, 0.5f + CAL_PULSE_MS / 1000.0f + 0.3f);
+        float gyro_turn = 0;
+        for (int i = 1; i < n; i++) gyro_turn += tr_body[i] * (tr_t[i] - tr_t[i - 1]);
+        float truth = tr_angle[n - 1] - tr_angle[0];
+        bool ok = ident_gyro_from_turn(gyro_turn, truth, 5 * DEG, &sign, &scale);
+        printf("  cal pulse, %s: body turned %.1f deg, gyro says %.1f deg\n", k ? "seals out" : "sealed", truth / DEG,
+               gyro_turn / DEG);
+        CHECK(ok && sign == 1.0f && fabsf(scale - 1.0f) < 0.03f, "pulse %d: sign %.0f scale %.3f", k, sign, scale);
+        int top = 0; // the wheel's fastest, as calib.c takes it
+        for (int i = 0; i < n; i++)
+            if (fabsf(tr_rel[i]) > fabsf(tr_rel[top])) top = i;
+        CHECK(ident_wheel_sign(tr_rel[top] - tr_rel[0], truth, 5.0f, 2 * DEG) == 1.0f, "pulse %d: wheel sign", k);
+    }
+
+    // id inertia: J_body back from a step, whatever the inertia and the drag
+    const float scales[] = {1.0f, 1.5f, 0.6f}, drags[] = {1.0f, 0.2f};
+    for (int a = 0; a < 3; a++)
+        for (int d = 0; d < 2; d++) {
+            int n = record_step(plant(scales[a], drags[d], MOTOR_OHMS), ID_STEP_RPM, 6.0f, 0.0f);
+            inertia_fit_t f;
+            bool ok = ident_inertia_fit(tr_t, tr_rel, tr_body, n, 50, WHEEL_INERTIA, ID_STILL_RAD_S, &f);
+            float truth = 1.24e-3f * scales[a];
+            printf("  id inertia, J x%.1f, drag x%.1f: J_body %.3g (true %.3g, drag-free sum %.3g), drag %.2f mN m "
+                   "(true %.2f), %d samples\n", scales[a], drags[d], f.j_body, truth, f.simple, f.coulomb * 1e3f,
+                   4.0f * drags[d], f.used);
+            CHECK(ok && fabsf(f.j_body / truth - 1.0f) < 0.10f, "inertia x%.1f drag x%.1f: %.3g vs %.3g", scales[a],
+                  drags[d], f.j_body, truth);
+        }
+
+    // id drag: the coast after the step, wheel held, body and wheel slowing together
+    for (int d = 0; d < 2; d++) {
+        int n = record_step(plant(1, drags[d], MOTOR_OHMS), ID_DRAG_RPM, 8.0f, 0.0f);
+        int peak = 0;
+        for (int i = 0; i < n; i++)
+            if (fabsf(tr_body[i]) > fabsf(tr_body[peak])) peak = i;
+        int from = peak + 20; // a little after the spin-up, as calib.c does
+        drag_fit_t f;
+        bool ok = ident_drag_fit(tr_t + from, tr_rel + from, tr_body + from, n - from, BODY_INERTIA, WHEEL_INERTIA,
+                                 ID_STILL_RAD_S, &f);
+        printf("  id drag, drag x%.1f: coulomb %.2f mN m (true %.2f), viscous %.2g (true 1e-06), r2 %.2f, %d samples\n",
+               drags[d], f.coulomb * 1e3f, 4.0f * drags[d], f.viscous, f.r2, f.used);
+        CHECK(ok && fabsf(f.coulomb / (0.004f * drags[d]) - 1.0f) < 0.15f, "drag x%.1f: coulomb %.4f", drags[d],
+              f.coulomb);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) { // test_logic <scenario number> prints one run in detail
         const scenario_t *c = &scenarios[atoi(argv[1])];
@@ -618,6 +715,7 @@ int main(int argc, char **argv) {
     test_wings();
     test_wing_aim();
     test_vbatt();
+    test_ident();
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

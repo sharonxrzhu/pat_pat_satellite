@@ -37,7 +37,7 @@ typedef struct {
 extern sensors_t sensors;
 
 void sensors_init(void);
-void sensors_calibrate_gyro(void); // keep the satellite still for this second
+float sensors_calibrate_gyro(void); // keep the satellite still for this second. Returns the noise seen, deg/s (-1: no gyro)
 void sensors_read_gyro(void);      // every control step
 void sensors_read_rear(void);      // about every 20 ms
 void sensors_read_body(void);      // about every 20 ms, between the rear sensor reads; also runs a calibration
@@ -48,6 +48,7 @@ void sensors_body_cal_end(bool use_it); // finish now and fit (true), or throw i
 bool sensors_body_cal_running(void);
 bool sensors_body_cal_load(const float v[9]); // the nine numbers of a BODYCAL line
 void sensors_body_cal_print(void);     // "BODYCAL v1 ..." or "BODYCAL none"
+bool sensors_body_cal_get(float v[9]);  // the nine numbers, for the flash record; false if not calibrated
 void sensors_body_zero(void);          // the body's angle here becomes 0
 bool sensors_body_reinit(void);        // look for the chip again and set it up (self-test, after re-plugging)
 // For the self-tests: is anything answering at this I2C0 address, read and write registers
