@@ -306,6 +306,11 @@ def side_right():
         w -= rod((SERVO_TAB_X - 1, SERVO_Y, z), (FRAME_OUT - 1.0, SERVO_Y, z), M2_PILOT)
     wy, wz, wr = WIRE_HOLE
     w -= rod((COL_IN - 1, wy, wz), (E + 1, wy, wz), wr)
+    # top ring screws into the servo bar: M3 x 12, nuts slide in from the bar's inner face
+    for sz in signs():
+        x, z = RING_SIDE_SCREWS[0], sz * RING_SIDE_SCREWS[1]
+        w -= cyl_y(x, z, 168.0, SIDE_TOP + 1, M3)
+        w -= nut_slot((x, 174.0, z), (0, 1, 0), (-1, 0, 0), x - COL_IN)
     # skin screws
     for y, z in SKIN_SCREWS:
         for sz in signs():
@@ -339,30 +344,68 @@ def side_left():
 
 
 # ---------------------------------------------------------------- top module
-def top_module():
-    """The lift-off top: deck, the motor hub, the AS5600 under it, and an open wall round the wheel. Four M3 x 20 socket
-    screws go down through its corner rails into the side walls; take them out and the whole top, wheel and all, lifts
-    off with its motor and encoder leads (give them 250 mm of slack, or unplug them). The top drawer stays in and its
-    breadboards are open from above. Print it deck down: walls, rails and hub stand up; the AS5600 recess under the hub
-    is a 36 mm round bridge (with 0.2 mm sacrificial skins over its holes), and the front panel groove a 4 mm one. No supports."""
-    t = box(-E, E, SIDE_TOP, DECK_TOP, -E, E)
+SPOKE_W = 14.0                # motor cross: X spokes from the hub out to the top ring's corners
+HUB_PLATE_R = 31.0            # solid hub: motor seat, encoder recess, the carrier's ears and nuts
+SPOKE_TOP = HUB_TOP           # the cross is 9 mm deep (y 180-189); its spoke ends sit on the ring (y 185)
+RING_W = COL                  # top ring: 12.5 mm border on the rails and the side frames' tops, y 180-185
+RING_GUSSET = 25.0            # its corner gussets (legs), which also carry the cross's ends
+RING_SIDE_SCREWS = (66.0, 30.0)   # (|x|, |z|): 4 more M3 x 12 down into each servo bar, nuts from its inner face
+CROSS_SCREW = 58.0            # cross screws at (+/-58, +/-58): M3 x 8 into nuts in the ring's corner gussets
+CAP_SCREW = 45.0              # cap screws at (+/-45, +/-45): M3 x 20 into nuts in the cross's spokes
+CAP_TOP_R = 50.0              # the cap's top is open over the wheel (radius 47)
+CAP_LID_T = 2.5
+CAP_HEAD_Y = Y1 - 10.0        # cap screw heads in counterbores, so M3 x 20 reach the nuts in the spokes
+FIT_CROSS = 0.3
+
+
+def ring_shape(grow):
+    """The top ring's outline (y 180-185), grown by `grow` all round: border plus corner gussets."""
+    r = box(-E - grow, E + grow, SIDE_TOP - grow, DECK_TOP + grow, -E - grow, E + grow)
+    inner = box(-COL_IN + grow, COL_IN - grow, SIDE_TOP - 5, DECK_TOP + 5, -COL_IN + grow, COL_IN - grow)
+    for sx, sz in corners():                                            # cut the corner gussets back out of the opening
+        d = RING_GUSSET * 1.414 + 2 * grow                              # a square turned 45 deg on the corner: legs RING_GUSSET
+        inner -= Pos(sx * COL_IN, DECK_TOP, sz * COL_IN) * Rot(0, 45, 0) * Box(d, 20, d)
+    return r - inner
+
+
+def top_ring():
+    """Top ring: the frame's permanent top. A 12.5 mm square ring on the four rails and the side frames' tops, with 25 mm
+    gussets in its corners, held by 4 M3 x 20 into the rails' top nuts and 4 M3 x 12 into the servo bars. It ties the two
+    side frames together for good, so the frame stays square and stiff with the motor cross off; the opening over the top
+    drawer is then 125 mm square. Print flat."""
+    t = ring_shape(0.0)
     for sx, sz in corners():
-        t += box(sx * COL_IN, sx * E, DECK_TOP - 0.01, Y1, sz * COL_IN, sz * E)
-    for s in signs():
-        t += box(s * (E - REC - WALL_T), s * (E - REC), DECK_TOP - 0.01, Y1, -COL_IN - 0.01, COL_IN + 0.01)
-        t += box(-COL_IN - 0.01, COL_IN + 0.01, DECK_TOP - 0.01, Y1, s * (E - REC - WALL_T), s * (E - REC))
-    # vents: 5 mm vertical slots show the wheel turning (5 mm bridges at the top)
-    for k in range(-5, 6):
-        u = k * 10.0
-        for s in signs():
-            t -= box(s * (E - REC - WALL_T - 1), s * (E - REC + 1), 192.0, 205.0, u - 2.5, u + 2.5)
-            t -= box(u - 2.5, u + 2.5, 192.0, 205.0, s * (E - REC - WALL_T - 1), s * (E - REC + 1))
-    # hub: v1's motor seat, raised 4 mm over the deck, with the AS5600 in a recess underneath
-    t += cyl_y(0, 0, DECK_TOP - 0.01, HUB_TOP, 22.0)
+        t -= cyl_y(sx * COL_C, sz * COL_C, SIDE_TOP - 1, DECK_TOP + 1, M3)                    # into the rails
+        t -= cyl_y(sx * COL_C, sz * COL_C, DECK_TOP - 2.5, DECK_TOP + 1, M3_HEAD)            # heads half sunk
+        x, z = sx * CROSS_SCREW, sz * CROSS_SCREW                                             # the cross's screws
+        t -= cyl_y(x, z, SIDE_TOP - 1, DECK_TOP + 1, M3)
+        t -= nut_slot((x, SIDE_TOP + 2.5, z), (0, 1, 0), (-sx, 0, -sz), 11.0)
+        xs, zs = sx * RING_SIDE_SCREWS[0], sz * RING_SIDE_SCREWS[1]                           # into the servo bars
+        t -= cyl_y(xs, zs, SIDE_TOP - 1, DECK_TOP + 1, M3)
+        t -= cyl_y(xs, zs, DECK_TOP - 2.5, DECK_TOP + 1, M3_HEAD)
+    t -= box(-PANEL_X - FIT_PANEL, PANEL_X + FIT_PANEL, SIDE_TOP - 1, SIDE_TOP + 0.01, PANEL_Z0 - FIT_PANEL, PANEL_Z1 + FIT_PANEL)
+    return t & outline()
+
+
+def top_module():
+    """Motor cross: the part that lifts off. A solid hub with the motor seat and the AS5600 carrier's recess, and X spokes
+    out to the top ring's corner gussets, where 4 M3 x 8 hold it (reach them through the holes in the cap's top). Take
+    those out and the cross lifts off with the cap, wheel, motor and encoder (give their leads 250 mm of slack or unplug
+    them); the ring stays, so the frame stays square, and the top drawer is open from above. Print it upside down (top on
+    the bed): the hub's recess and counterbores open upward and the nut slots are 6 mm bridges. No supports."""
+    t = cyl_y(0, 0, SIDE_TOP, SPOKE_TOP, HUB_PLATE_R)
+    lim = box(-COL_IN - 4, COL_IN + 4, SIDE_TOP, SPOKE_TOP, -COL_IN - 4, COL_IN + 4)
+    for a in (45, -45):
+        t += (Pos(0, DECK_TOP, 0) * Rot(0, a, 0) * Box(SPOKE_W, 50, 400)) & lim
+    t -= ring_shape(FIT_CROSS)                                         # the spoke ends step up onto the ring's gussets
+    for sx, sz in corners():
+        t = t & box(-E, E, SIDE_TOP, SPOKE_TOP, -E, E)
+        t -= cyl_y(sx * CROSS_SCREW, sz * CROSS_SCREW, SIDE_TOP - 1, SPOKE_TOP + 1, M3)
+        x, z = sx * CAP_SCREW, sz * CAP_SCREW                          # cap screws: nuts slide in from beside the spoke
+        t -= cyl_y(x, z, SIDE_TOP - 1, SPOKE_TOP + 1, M3)
+        t -= nut_slot((x, SIDE_TOP + 3.0, z), (0, 1, 0), (sx, 0, -sz), SPOKE_W / 2 + 0.5)
     t -= cyl_y(0, 0, SIDE_TOP - 1, HUB_TOP - 4.0, RECESS_R)
     t -= cyl_y(0, 0, SIDE_TOP - 1, HUB_TOP + 1, 3.6)                       # the encoder sees the magnet through this
-    for sx, sz in corners():                                                # lighten the deck clear of the hub and corner screws
-        t -= Pos(sx * 42.0, 0, sz * 42.0) * fillet(box(-15, 15, SIDE_TOP - 1, DECK_TOP + 1, -15, 15).edges().filter_by(Axis.Y), 6.0)
     for x, z in ((6, 0), (-6, 0), (0, 6), (0, -6)):                          # motor M2 x 5, heads up in counterbores
         t -= cyl_y(x, z, SIDE_TOP - 1, HUB_TOP + 1, M2_CLEAR)
         t -= cyl_y(x, z, SIDE_TOP - 1, HUB_TOP - 2.3, 2.05)
@@ -372,16 +415,35 @@ def top_module():
         t -= cyl_y(0, s * MOUNT_SCREW_Z, SIDE_TOP - 1, DECK_TOP + 0.01, M3)
         t -= nut_slot((0, SIDE_TOP + 2.5, s * MOUNT_SCREW_Z), (0, 1, 0), (0, 0, -s), MOUNT_SCREW_Z - RECESS_R + 0.01)
     t -= box(-27.0, -19.5, SIDE_TOP - 1, HUB_TOP + 1, -3.5, 3.5)             # motor leads down into the top drawer
-    # sacrificial 0.2 mm layers over the holes in the recess ceiling, so the bridge has no loose ends: poke them through
-    # with the screws / a 3 mm drill after printing (the one over the magnet can stay, the AS5600 reads through it)
-    t += cyl_y(0, 0, HUB_TOP - 4.0 - 0.01, HUB_TOP - 3.8, 3.7)
-    for x, z in ((6, 0), (-6, 0), (0, 6), (0, -6)):
-        t += cyl_y(x, z, HUB_TOP - 2.3 - 0.01, HUB_TOP - 2.1, 2.1)
-    # corner screws, heads in counterbores at the top of each rail
+    return t
+
+
+def top_cap():
+    """Cap over the wheel, like v1's: corner posts that carry on the rails' line, walls 1.5 mm in from them with vent slots
+    so you can see the wheel spin, and a top that is open over the wheel. Four M3 x 20 socket screws, in counterbores in its
+    top, go down through bosses into nuts in the cross's spokes. Four more holes in its top reach the cross's own screws,
+    so the cross comes off with the cap still on. Print top down, no supports."""
+    y0 = DECK_TOP + 0.2
+    c = box(-E, E, Y1 - CAP_LID_T, Y1, -E, E) - cyl_y(0, 0, Y1 - CAP_LID_T - 1, Y1 + 1, CAP_TOP_R)
     for sx, sz in corners():
-        t -= cyl_y(sx * COL_C, sz * COL_C, SIDE_TOP - 1, Y1 + 1, M3)
-        t -= cyl_y(sx * COL_C, sz * COL_C, DECK_TOP + 1.0, Y1 + 1, M3_HEAD)
-    return t & outline()
+        c += box(sx * COL_IN, sx * E, y0, Y1, sz * COL_IN, sz * E)
+    for s in signs():
+        c += box(s * (E - REC - WALL_T), s * (E - REC), y0, Y1, -COL_IN - 0.01, COL_IN + 0.01)
+        c += box(-COL_IN - 0.01, COL_IN + 0.01, y0, Y1, s * (E - REC - WALL_T), s * (E - REC))
+    for k in range(-5, 6):                                          # vents: 5 mm vertical slots, as before
+        u = k * 10.0
+        for s in signs():
+            c -= box(s * (E - REC - WALL_T - 1), s * (E - REC + 1), 192.0, 205.0, u - 2.5, u + 2.5)
+            c -= box(u - 2.5, u + 2.5, 192.0, 205.0, s * (E - REC - WALL_T - 1), s * (E - REC + 1))
+    for sx, sz in corners():
+        x, z = sx * CAP_SCREW, sz * CAP_SCREW
+        c += cyl_y(x, z, SPOKE_TOP + 0.2, Y1, 5.0)                    # boss on the spoke
+        c -= cyl_y(x, z, SPOKE_TOP, Y1 + 1, M3)
+        c -= cyl_y(x, z, CAP_HEAD_Y, Y1 + 1, M3_HEAD)
+        c -= cyl_y(sx * CROSS_SCREW, sz * CROSS_SCREW, Y1 - CAP_LID_T - 1, Y1 + 1, 3.5)   # screwdriver to the cross's screws
+    for a in (45, -45):                                             # the corner posts straddle the spoke ends
+        c -= (Pos(0, DECK_TOP, 0) * Rot(0, a, 0) * Box(SPOKE_W + 0.6, 2 * (SPOKE_TOP + 0.2 - DECK_TOP), 400))
+    return c & outline()
 
 
 def enc_mount():
@@ -659,7 +721,9 @@ PARTS = dict(
     side_skin_right=(side_skin_right, (1, 0, 0)),   # outer face down
     side_skin_left=(side_skin_left, (-1, 0, 0)),
     bottom_skin=(bottom_skin, (0, -1, 0)),
-    top=(top_module, (0, -1, 0)),               # deck down, rim and hub up
+    top_ring=(top_ring, (0, -1, 0)),            # flat
+    top=(top_module, (0, 1, 0)),                # the motor cross, upside down: its top on the bed
+    top_cap=(top_cap, (0, 1, 0)),               # top down, posts and walls up
     front_panel=(front_panel, (0, 0, 1)),       # face down: the eye, switch and touch features open upward
     eye_mask=(eye_mask, (0, 0, 1)),
     tray_power=(tray_power, (0, -1, 0)),        # floor down

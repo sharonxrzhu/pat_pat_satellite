@@ -71,10 +71,20 @@ PARTS = {  # slug: (maker, name, colour, piece (id, label, open move) or None, s
                            "2 mm cosmetic skin in a rebate under the base, round the bearing cartridge; 4 x M2 x 6 countersunk "
                            "self-tapping screws.",
                            "Print outer face down."),
-    "ece-v2-top": ("top_module", "v2 top module (lifts off)", BLACK, ("top", "Top module", [0, 90, 0]),
-                   "Deck, motor hub, AS5600 recess and the open wall round the wheel. 4 x M3 x 20 from the top corners hold it; "
-                   "take them out and the top lifts off with the wheel, motor and encoder.",
-                   "Print deck down. The AS5600 recess is a 36 mm round bridge. No supports."),
+    "ece-v2-top-ring": ("top_ring", "v2 top ring", BLACK, None,
+                        "The frame's permanent top: a 12.5 mm square ring with 25 mm corner gussets on the four rails and the "
+                        "side frames' tops; 4 x M3 x 20 into the rails and 4 x M3 x 12 into the servo bars. Keeps the frame square "
+                        "and stiff with the motor cross off.",
+                        "Print flat."),
+    "ece-v2-top": ("top_module", "v2 motor cross (lifts off)", BLACK, ("top", "Motor cross", [0, 90, 0]),
+                   "X spokes and a solid hub with the motor seat and the AS5600 carrier recess; its ends sit on the top ring's "
+                   "corner gussets on 4 x M3 x 8 (reach them through the cap's top). Out, and it lifts off with the cap, wheel, "
+                   "motor and encoder; the ring stays.",
+                   "Print upside down (top on the bed). No supports."),
+    "ece-v2-cap": ("top_cap", "v2 top cap", BLACK, ("cap", "Top cap", [0, 50, 0]),
+                   "Cap over the wheel, as on v1: corner posts, vented walls, open over the wheel. 4 x M3 x 20 socket screws in "
+                   "counterbores into nuts in the cross's spokes; four more holes in its top reach the cross's own screws.",
+                   "Print top down, no supports."),
     "ece-v2-front-panel": ("front_panel", "v2 front panel", GREY, ("panel", "Front panel", [0, 0, 45]),
                            "Front skin: sits in rebates in the front rails, 4 x M2 x 8 countersunk self-tapping screws; comes off "
                            "the front with the top still on. OLED rims, switch antenna, touch pad pocket.",
@@ -163,7 +173,7 @@ def assemble(src):
           inst("base", "ece-v2-base", "Base ring"), inst("sideR", "ece-v2-side-right", "Right side frame"),
           inst("sideL", "ece-v2-side-left", "Left side frame"),
           inst("skinR", "ece-v2-side-skin-right", "Right side skin"), inst("skinL", "ece-v2-side-skin-left", "Left side skin"),
-          inst("skinB", "ece-v2-bottom-skin", "Bottom skin"), inst("top", "ece-v2-top", "Top module (lifts off)"),
+          inst("skinB", "ece-v2-bottom-skin", "Bottom skin"), inst("ring", "ece-v2-top-ring", "Top ring"), inst("top", "ece-v2-top", "Motor cross (lifts off)"), inst("cap", "ece-v2-cap", "Top cap", on="top.top"),
           inst("panelF", "ece-v2-front-panel", "Front panel"), inst("mask", "ece-v2-eye-mask", "Eye mask", on="panelF.panel"),
           inst("tray1", "ece-v2-tray-power", "Power drawer"), inst("tray2", "ece-v2-tray-electronics", "Top drawer")]
     # bearing stack and bottom compass: v1 heights, unchanged
@@ -269,7 +279,16 @@ def assemble(src):
         x, z = sx * V.COL_C, sz * V.COL_C
         I.append(inst(f"bs{n}", "m3-oval-screw-25mm", "Base screw M3 x 25", (x, V.Y0 + 1.7, z), [1, 0, 0, 0]))
         I.append(inst(f"bn{n}", "m3-nut", "Base nut", (x, 84.0 - 1.25, z)))
-        I.append(inst(f"ts{n}", "m3-oval-screw-20mm", "Top screw M3 x 20 (use socket head)", (x, V.DECK_TOP + 1.0, z), on="top.top"))
+        I.append(inst(f"ts{n}", "m3-oval-screw-20mm", "Top ring screw M3 x 20 (use socket head)", (x, V.DECK_TOP - 2.5, z)))
+        cx, cz = sx * V.CAP_SCREW, sz * V.CAP_SCREW
+        I.append(inst(f"cs{n}", "m3-oval-screw-20mm", "Cap screw M3 x 20 (use socket head)", (cx, V.CAP_HEAD_Y, cz), on="cap.cap"))
+        I.append(inst(f"cn{n}", "m3-nut", "Cap nut", (cx, V.SIDE_TOP + 3.0 - 1.25, cz), on="top.top"))
+        kx, kz = sx * V.CROSS_SCREW, sz * V.CROSS_SCREW
+        I.append(inst(f"xs{n}", "m3-oval-screw-10mm", "Cross screw M3 x 8 (socket head)", (kx, V.SPOKE_TOP, kz), on="top.top"))
+        I.append(inst(f"xn{n}", "m3-nut", "Cross nut", (kx, V.SIDE_TOP + 2.5 - 1.25, kz)))
+        rx, rz = sx * V.RING_SIDE_SCREWS[0], sz * V.RING_SIDE_SCREWS[1]
+        I.append(inst(f"rs{n}", "m3-oval-screw-10mm", "Top ring side screw M3 x 12 (socket head)", (rx, V.DECK_TOP - 2.5, rz)))
+        I.append(inst(f"rn{n}", "m3-nut", "Top ring side nut", (rx, 174.0 - 1.25, rz)))
         I.append(inst(f"tn{n}", "m3-nut", "Top nut", (x, 169.0 - 1.25, z)))
         n += 1
     for k, (y, host) in enumerate(((V.POWER_TAB_Y, "tray1.tray"), (V.TOP_TAB_Y, "tray2.tray"))):
