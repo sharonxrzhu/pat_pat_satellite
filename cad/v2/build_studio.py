@@ -78,7 +78,11 @@ PARTS = {  # slug: (maker, name, colour, piece (id, label, open move) or None, s
                                 "Print floor down, no supports."),
     "ece-v2-wing": ("wing", "v2 wing", WHITE, None, "2 x 2 solar array: four AM-5412 cells (2S2P) in pockets on v1's horn root, ending in a flush sun-sensor strip: two BH1750s behind round apertures, tilted +/-20 deg about the hinge and 15 deg outward, each on 2 x M2 x 5 through its own holes.",
                     "Print face down, as v1: the sensor pockets open upward, no supports."),
-    "ece-v2-enc-spacer": ("enc_spacer", "v2 AS5600 spacer", BLACK, None, "1.8 mm spacer, top AS5600 to the hub.", "Print 4."),
+    "ece-v2-enc-mount": ("enc_mount", "v2 AS5600 carrier", BLACK, ("mount", "AS5600 carrier", [0, -40, 0]),
+                         "Removable carrier for the top AS5600: the board screws onto its 4 posts once (M2 x 6 self-tapping), "
+                         "then 2 x M3 x 10 socket screws hold the carrier up under the hub, into nuts slid into the deck from "
+                         "the recess. A spigot centres the chip under the magnet; the header plugs hang down through its window.",
+                         "Print plate down, no supports."),
     "ece-v2-axle": ("axle", "v2 axle", WHITE, None, "Printed axle, 7.7 mm (v1 7.9 was tight), magnet bore for the GY-271.",
                     "Print lying on a flat, 5 mm brim."),
     "ece-v2-stand": ("stand", "v2 stand", BLACK, None, "Stand with a 124 mm foot and an 8.4 mm socket.", "Print foot down."),
@@ -154,12 +158,17 @@ def assemble(src):
         I.append(copy.deepcopy(F[k]))
     I.append(inst("bearingU", "608-2rs-ball-bearing", "Upper 608", (0, V.UP_BOT, 0)))
     # wheel stack, 34 mm higher, riding on the top module
-    for k in ("enc", "bldc", "encs0", "encs1", "encs2", "encs3", "bldcs0", "bldcs1", "bldcs2", "bldcs3"):
-        i = copy.deepcopy(F[k]); i["pos"][1] += DY; i["on"] = "top.top"; I.append(i)
+    for k in ("enc", "bldc", "bldcs0", "bldcs1", "bldcs2", "bldcs3"):   # v1's AS5600 screws replaced by the carrier's below
+        i = copy.deepcopy(F[k]); i["pos"][1] += DY; i["on"] = "encmount.mount" if k == "enc" else "top.top"; I.append(i)
     for k in ("wheel", "magnet"):
         i = copy.deepcopy(F[k]); i["pos"][1] += DY; I.append(i)        # these ride the rotor (positions are absolute)
+    # top AS5600 on its own carrier: board on the carrier's posts, carrier on 2 M3 screws into nuts in the deck
+    I.append(inst("encmount", "ece-v2-enc-mount", "AS5600 carrier", on="top.top"))
     for n, (sx, sz) in enumerate(V.corners()):
-        I.append(inst(f"encsp{n}", "ece-v2-enc-spacer", "AS5600 spacer", (sx * V.ENC_HOLE, V.HUB_TOP - 4.0 - V.ENC_GAP, sz * V.ENC_HOLE), on="top.top"))
+        I.append(inst(f"encsc{n}", "m2-x-6-self-tapping-screw", "AS5600 screw M2 x 6", (sx * V.ENC_HOLE, V.ENC_PCB_BOT + 1.6, sz * V.ENC_HOLE), on="encmount.mount"))
+    for n, s in enumerate(V.signs()):
+        I.append(inst(f"encms{n}", "m3-oval-screw-10mm", "Carrier screw M3 x 10 (socket head)", (0, V.EAR_Y0, s * V.MOUNT_SCREW_Z), [1, 0, 0, 0], on="top.top"))
+        I.append(inst(f"encmn{n}", "m3-nut", "Carrier nut", (0, V.SIDE_TOP + 2.5 - 1.25, s * V.MOUNT_SCREW_Z), on="top.top"))
     # front panel: OLED, switch
     # both stand portrait, header toward the middle: a quarter turn about z on top of the part's own rotation
     def qz(deg, q):

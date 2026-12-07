@@ -76,6 +76,14 @@ DY_WHEEL = 34.0
 ENC_HOLE = 8.03
 ENC_GAP = 1.8
 RECESS_R = 18.0
+# AS5600 carrier (Nina, 2026-12-07): the top encoder lives on its own printed carrier that two M3 screws hold up under
+# the hub, so it comes out and goes back in without touching the board's own screws
+ENC_PCB_BOT = HUB_TOP - 4.0 - ENC_GAP - 1.6   # 181.6: board top 183.2 stays 1.8 mm under the recess ceiling, as before
+EAR_Y0 = SIDE_TOP - 5.0                       # carrier plate and its two screw ears: 5 mm thick (y 175-180), flat on the bed
+MOUNT_Y0 = EAR_Y0
+SPIGOT_TOP = SIDE_TOP + 0.8                   # a 0.8 mm spigot up into the recess centres the chip on the axle
+MOUNT_SCREW_Z = 24.0                          # the two M3 x 10 at z +/-24, outside the recess, into nuts in the deck
+ENC_WIN_X, ENC_WIN_Z = 5.8, 9.6               # window for the two header rows and their dupont plugs
 
 # solar array drive
 SERVO_Y = 172.0               # shaft axis: above the breadboards' wires (servo case y 166-178)
@@ -283,8 +291,11 @@ def top_module():
     for x, z in ((6, 0), (-6, 0), (0, 6), (0, -6)):                          # motor M2 x 5, heads up in counterbores
         t -= cyl_y(x, z, SIDE_TOP - 1, HUB_TOP + 1, M2_CLEAR)
         t -= cyl_y(x, z, SIDE_TOP - 1, HUB_TOP - 2.3, 2.05)
-    for sx, sz in corners():
-        t -= cyl_y(sx * ENC_HOLE, sz * ENC_HOLE, HUB_TOP - 4.1, HUB_TOP - 1.5, M2_PILOT)   # AS5600 self-tappers
+    for sx, sz in corners():                                                # clear the AS5600's screw heads
+        t -= cyl_y(sx * ENC_HOLE, sz * ENC_HOLE, HUB_TOP - 4.1, HUB_TOP - 2.0, 2.6)
+    for s in signs():                                                       # encoder carrier: M3 nuts slide in from the recess
+        t -= cyl_y(0, s * MOUNT_SCREW_Z, SIDE_TOP - 1, DECK_TOP + 0.01, M3)
+        t -= nut_slot((0, SIDE_TOP + 2.5, s * MOUNT_SCREW_Z), (0, 1, 0), (0, 0, -s), MOUNT_SCREW_Z - RECESS_R + 0.01)
     t -= box(-27.0, -19.5, SIDE_TOP - 1, HUB_TOP + 1, -3.5, 3.5)             # motor leads down into the top drawer
     # sacrificial 0.2 mm layers over the holes in the recess ceiling, so the bridge has no loose ends: poke them through
     # with the screws / a 3 mm drill after printing (the one over the magnet can stay, the AS5600 reads through it)
@@ -300,9 +311,22 @@ def top_module():
     return t & outline()
 
 
-def enc_spacer():
-    """1.8 mm spacer between the top AS5600 and the hub (v1 had them printed on, which needed supports). Print 4."""
-    return cyl_y(0, 0, 0, ENC_GAP, 2.6) - cyl_y(0, 0, -1, ENC_GAP + 1, M2_CLEAR)
+def enc_mount():
+    """Carrier for the top AS5600. The board screws down onto its four posts once, on the bench (4 x M2 x 6 self-tapping);
+    after that the carrier is what comes and goes: two M3 x 10 socket screws up through its ears into nuts that slide into
+    the deck from the recess. The spigot centres the chip under the magnet and the posts hold the board top 1.8 mm under
+    the recess ceiling, as before. The header rows and plugs hang down through the window. Its round plate stops short
+    of the motor-lead slot. Print plate down, no supports."""
+    m = cyl_y(0, 0, MOUNT_Y0, SIDE_TOP, 19.0)
+    m += fillet(box(-5.0, 5.0, EAR_Y0, SIDE_TOP, -MOUNT_SCREW_Z - 5.0, MOUNT_SCREW_Z + 5.0).edges().filter_by(Axis.Y), 4.9)
+    m += cyl_y(0, 0, SIDE_TOP - 0.01, SPIGOT_TOP, RECESS_R - 0.3)
+    for sx, sz in corners():
+        m += cyl_y(sx * ENC_HOLE, sz * ENC_HOLE, SPIGOT_TOP - 0.01, ENC_PCB_BOT, 2.2)
+        m -= cyl_y(sx * ENC_HOLE, sz * ENC_HOLE, MOUNT_Y0 + 0.4, ENC_PCB_BOT + 1, M2_PILOT)
+    m -= fillet(box(-ENC_WIN_X, ENC_WIN_X, EAR_Y0 - 1, SPIGOT_TOP + 1, -ENC_WIN_Z, ENC_WIN_Z).edges().filter_by(Axis.Y), 1.5)
+    for s in signs():
+        m -= cyl_y(0, s * MOUNT_SCREW_Z, EAR_Y0 - 1, SIDE_TOP + 1, M3)
+    return m
 
 
 # ---------------------------------------------------------------- front panel
@@ -561,7 +585,7 @@ PARTS = dict(
     tray_power=(tray_power, (0, -1, 0)),        # floor down
     tray_electronics=(tray_electronics, (0, -1, 0)),
     wing=(wing, (0, 0, 1)),                     # face down: cell and sensor pockets open upward
-    enc_spacer=(enc_spacer, (0, -1, 0)),
+    enc_mount=(enc_mount, (0, -1, 0)),          # plate down: spigot and posts up
     axle=(axle, (-1, 0, 0)),                    # lying on one of its flats
     stand=(stand, (0, -1, 0)),                  # foot down
 )

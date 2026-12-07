@@ -51,10 +51,14 @@ heights, so the 608s, the GY-271 carrier and the axle magnet all carry over.
 - base ring
 - two one-piece side walls (wall, corner rails, drawer grooves and servo mount in one print)
 - lift-off top (deck, motor hub, top AS5600 recess, an open wall round the wheel with vent slots so you can see it spin)
+- **AS5600 carrier**: the top encoder board screws onto its own printed carrier once, on the bench. The carrier then
+  goes in and out of the top on 2 x M3 x 10 socket screws into nuts that slide into the deck from the recess. A spigot
+  centres the chip under the magnet and the posts keep the old 1.8 mm gap, so the reading doesn't change. The header plugs
+  hang down through a window in it.
 - front panel and black eye mask
 - power drawer and top drawer
 - two wings (2 x 2 solar arrays)
-- axle, stand, 4 AS5600 spacers
+- axle, stand
 
 **Face.**
 
@@ -153,8 +157,8 @@ The 6 plates in `cad/v2/print/pat-pat-v2.3mf`, sliced headless in Bambu Studio:
 | 3 | grey | lift-off top | 3.9 h | 115 g |
 | 4 | grey | both drawers | 3.4 h | 127 g |
 | 5 | white | front panel, 2 wings, axle (5 mm brim) | 2.7 h | 84 g |
-| 6 | black | eye mask (0.12 mm, ironed), stand, 4 spacers | 1.5 h | 45 g |
-|   |   | **total** | **17.4 h** | **587 g** |
+| 6 | black | eye mask (0.12 mm, ironed), stand, AS5600 carrier | 1.7 h | 50 g |
+|   |   | **total** | **17.7 h** | **592 g** |
 
 Changes against stringing, all already set in the file:
 
@@ -184,7 +188,8 @@ Print with supports **off**.
 | Drawers | 4 x M3 x 10 countersunk through the rear-plate tabs | captive nuts behind the rear rails, 2.5 mm past |
 | Servos | 4 x M2 x 8 | printed pilots in the walls |
 | Motor | 4 x M2 x 5 up through the hub (heads in counterbores in the recess) | motor |
-| AS5600s | 4 + 2 x M2 x 6 self-tapping, top board on 4 printed 1.8 mm spacers | printed pilots |
+| AS5600s | 4 + 2 x M2 x 6 self-tapping: the top board onto its carrier's posts, the bottom one as v1 | printed pilots |
+| AS5600 carrier | 2 x M3 x 10 socket head, up through its ears (tip ends flush with the deck top, 10 mm under the wheel) | captive nuts slid into the deck from the recess |
 | SimpleFOC, MPU-6050 | 6 x M2 x 6 self-tapping | posts on the top drawer floor |
 | Wing sensors | 8 x M2 x 5 self-tapping (M2 x 6 is fine) | bosses at each board's own holes |
 
@@ -193,7 +198,7 @@ hot glue, and the switch nut clamps the panel.
 
 **Shopping list compared with v1**: 3S 1300 pack (and a 3S-capable charger), 1N5817, a 1000 µF 16 V cap, a 22k and a
 100k resistor, a second 0.96 in SSD1306 OLED, 4 more AM-5412 cells (8 on the wings), two 22 Ω resistors, 3 more GY-302 boards (4 on the wings and 1 at the rear), M3 x 20 socket
-heads, M2 x 5 self-tappers.
+heads, 2 M3 x 10 socket heads (encoder carrier), M2 x 5 self-tappers.
 
 ## 7. Open issues, ranked
 
@@ -261,7 +266,8 @@ heads, M2 x 5 self-tappers.
 4. Build the power drawer (pack, buck, fuse, XT60, 100k) and slide it in; one M3 x 10 each side.
 5. Build the top drawer (two boards as in Studio, SimpleFOC, MPU) and slide it in.
 6. Slide the front panel down its grooves with both OLEDs, the switch and the touch pad.
-7. Put the motor and AS5600 on the top, then the wheel. Lower the top on with the leads dressed, then fit the 4 M3 x 20.
+7. Screw the top AS5600 onto its carrier (4 x M2 x 6), plug its leads, slide the 2 carrier nuts into the deck from the
+   recess and screw the carrier up under the hub (2 x M3 x 10). Put the motor on the top, then the wheel. Lower the top on with the leads dressed, then fit the 4 M3 x 20.
 8. USB-flash once, then follow the README's power-up list.
 
 ## 9. Where the decisions came from

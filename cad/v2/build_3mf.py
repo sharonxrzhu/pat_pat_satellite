@@ -50,13 +50,10 @@ PARTS = [
     ("axle", "axle", 0, 5, 240, 66, BRIM),
     ("eye_mask", "eye_mask", 0, 6, 128, 215, dict(ironing_type="top", layer_height="0.12")),
     ("stand", "stand", 0, 6, 128, 110, {}),
-    ("enc_spacer_1", "enc_spacer", 0, 6, 215, 200, {}),
-    ("enc_spacer_2", "enc_spacer", 0, 6, 225, 200, {}),
-    ("enc_spacer_3", "enc_spacer", 0, 6, 215, 210, {}),
-    ("enc_spacer_4", "enc_spacer", 0, 6, 225, 210, {}),
+    ("enc_mount", "enc_mount", 0, 6, 225, 110, {}),
 ]
 PLATES = {1: "grey: base ring", 2: "grey: side walls", 3: "grey: lift-off top", 4: "grey: both drawers",
-          5: "white: front panel, wings, axle", 6: "black: eye mask, stand, AS5600 spacers"}
+          5: "white: front panel, wings, axle", 6: "black: eye mask, stand, AS5600 carrier"}
 GLOBAL = dict(wall_loops="3", sparse_infill_density="15%", sparse_infill_pattern="gyroid", top_shell_layers="5",
               bottom_shell_layers="4", enable_support="0", brim_type="no_brim", seam_position="aligned",
               elefant_foot_compensation="0.15", reduce_crossing_wall="1", reduce_infill_retraction="1",
