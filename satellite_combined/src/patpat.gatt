@@ -1,0 +1,9 @@
+// What the satellite offers over Bluetooth: its name, and the Nordic UART service (a serial line).
+// The build turns this into patpat.h with BTstack's compile_gatt.py.
+PRIMARY_SERVICE, GAP_SERVICE
+CHARACTERISTIC, GAP_DEVICE_NAME, READ, "PatPat"
+
+PRIMARY_SERVICE, GATT_SERVICE
+CHARACTERISTIC, GATT_DATABASE_HASH, READ,
+
+#import <nordic_spp_service.gatt>

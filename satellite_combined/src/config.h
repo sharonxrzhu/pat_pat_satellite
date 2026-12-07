@@ -1,0 +1,121 @@
+// Pins, addresses and tuning numbers for the sun-pointing satellite. AI-written, see README.md.
+//
+// Numbers marked ASSUMED come from the Studio simulator or a datasheet, not from the real satellite.
+// Measure them on the bench and change them here (or live with the `set` serial command).
+#pragma once
+
+// --- Pico 2 W pins, matching the top-drawer perfboard (ece-satellite/boards/top-drawer) ----------
+// I2C0 (core 0): MPU-6050, ADS1115, rear BH1750, OLED, bottom AS5600 (body angle on the stand)
+#define PIN_SDA0 0
+#define PIN_SCL0 1
+// I2C1 (core 1): wheel AS5600 under the motor, the two front BH1750s
+#define PIN_SDA1 10
+#define PIN_SCL1 11
+// SimpleFOC Mini
+#define PIN_IN1 2
+#define PIN_IN2 3
+#define PIN_IN3 4
+#define PIN_EN 5
+#define PIN_NFT 6 // low means the driver found a fault
+#define PIN_MPU_INT 15 // wired, not used yet: the gyro is polled
+#define PIN_TOUCH 9    // [combined] Xinrong's TTP223 touch sensor OUT (used in ours/face.c)
+// Wing servos (MG90S): both on PWM slice 6, which the motor does not use. Their 5 V comes from the converter, not the Pico
+#define PIN_SERVO_RIGHT 12
+#define PIN_SERVO_LEFT 13
+#define PIN_LED 8     // status LED D2, through 330 ohm
+#define PIN_BUZZER 14 // active buzzer module BZ1, S pin
+#define BUZZER_ON 1   // ASSUMED: the module sounds when S is high. Set 0 if it beeps all the time and stops on a beep
+// Reset button SW1 pulls RUN low; no GPIO.
+
+// --- Wi-Fi link to the ground station (link.c) --------------------------------------------------------
+// Leave WIFI_SSID empty and the satellite makes its own network for the Mac to join. To have it join yours
+// instead, put the name and password in satellite/wifi.local.cmake (see wifi.example.cmake; it stays out of git).
+#ifndef WIFI_SSID
+#define WIFI_SSID ""
+#endif
+#ifndef WIFI_PASSWORD
+#define WIFI_PASSWORD ""
+#endif
+#define WIFI_AP_SSID "PatPat-Sat"
+#define WIFI_AP_PASSWORD "patpatsat" // WPA2 needs 8 or more characters
+#define WIFI_HOSTNAME "patpat"
+#define WIFI_AP_CHANNEL 1             // [combined] 2.4 GHz channel; try 6 or 11 if the remote drops
+#define TELEMETRY_HZ 10              // `tele on` default; `tele on 20` for faster
+
+// --- I2C addresses ---------------------------------------------------------------------------------
+#define ADDR_MPU 0x68
+#define ADDR_ADS 0x48
+#define ADDR_BH_REAR 0x23
+#define ADDR_OLED 0x3C
+#define ADDR_AS5600 0x36      // wheel encoder, on I2C1
+#define ADDR_AS5600_BODY 0x36 // bottom encoder, on I2C0: same chip and address, so it needs the other bus
+#define ADDR_BH_FRONT_RIGHT 0x23 // on I2C1
+#define ADDR_BH_FRONT_LEFT 0x5C  // on I2C1
+
+// --- Signs. Check each one on the bench (README "Bring-up"), then flip what is wrong --------------
+#define SUN_SIGN 1.0f   // +1 if a torch on the sensor called left reads a positive sun error
+#define GYRO_SIGN 1.0f  // +1 if turning the satellite anticlockwise from above reads positive
+#define WHEEL_SIGN 1.0f // +1 if `wheel 300` spins the wheel anticlockwise from above
+
+// --- Motor -----------------------------------------------------------------------------------------
+#define POLE_PAIRS 7       // ASSUMED: 2204 with 14 poles. The startup alignment checks it
+#define MOTOR_KV 260.0f    // listing value
+#define MOTOR_OHMS 5.0f    // ASSUMED: measure phase to phase with a multimeter, then divide by 2
+#define MOTOR_MAX_AMPS 2.0f
+#define ALIGN_VOLTS 2.0f   // ASSUMED: enough to pull the rotor round; raise it if alignment fails
+#define WHEEL_KP 0.3f      // V per rad/s. The simulator uses 0.05, too slow to steer the body
+#define WHEEL_KI 2.0f      // V per rad
+#define WHEEL_LIMIT_RPM 2000.0f   // pointing never asks for more than this
+#define WHEEL_TRIP_RPM 2600.0f    // over this the motor is shut off
+#define PWM_HZ 25000
+#define FOC_PERIOD_US 200         // inner loop, 5 kHz
+#define WHEEL_DIVIDER 5           // speed loop runs every 5th inner loop, 1 kHz
+#define SENSOR_LATENCY_S 0.0003f  // ASSUMED: AS5600 filter plus the I2C read
+
+// --- Battery ---------------------------------------------------------------------------------------
+#define BATTERY_CELLS 2      // LiPo cells in series: 2 for the HRB 2S 2200 on the bench, 3 for a 3S pack
+#define VBAT_NOMINAL (3.7f * BATTERY_CELLS)
+#define VBAT_DIVIDER (122.0f / 22.0f) // 100k over 22k
+#define VBAT_CUTOFF (3.3f * BATTERY_CELLS)
+#define VBAT_PRESENT 5.0f  // under this there is no battery, only USB
+
+// --- Satellite. ASSUMED: from the CAD and the simulator -------------------------------------------
+#define BODY_INERTIA 1.24e-3f
+#define WHEEL_INERTIA 1.71e-4f
+
+// --- Sun pointing. Tuned against the simulated plant, not hardware --------------------------------
+#define POINT_HZ 100
+#define KP_ANGLE 1.5f          // turn rate wanted per radian of error, 1/s
+#define KP_RATE 5.0f           // body acceleration wanted per rad/s of rate error, 1/s
+#define KI_RATE 2.0f           // 1/s^2
+#define MAX_RATE 0.6f          // rad/s
+#define SEARCH_RATE 0.4f       // rad/s
+#define LOCK_ENTER_DEG 1.5f    // close enough: stop correcting
+#define LOCK_LEAVE_DEG 3.0f    // drifted away: correct again
+#define BLEED_RATE 20.0f       // rad/s^2, top speed for slowing the wheel against bearing friction
+#define DARK_LUX 80.0f         // ASSUMED: below this on every sensor there is no sun
+#define AUTO_POINT 0           // 1 starts pointing by itself at power-on, with no laptop attached
+
+// --- Eyes ------------------------------------------------------------------------------------------
+#define STARTLED_RPM 1500.0f   // wheel faster than this: big round eyes
+#define WORRIED_AFTER_MS 10000 // searching this long with no light found: worried eyes
+
+// --- Solar wings ------------------------------------------------------------------------------------
+// Each wing's two cells are in series (inner + to outer -) across a 47 ohm load, so the dimmer cell sets the current
+// (about 2 V at most in full sun, under the ADS1115's 3.6 V limit). The ADS1115 reads the load's voltage through a 10k guard:
+// right wing on A1, left wing on A3 (A0 is the battery). Power is V squared over the load.
+#define WING_LOAD_OHMS 47.0f
+#define SERVO_HZ 50
+#define SERVO_CENTER_US 1500.0f   // ASSUMED: wing flat, as in the CAD. Check with `wing r 0`
+#define SERVO_US_PER_DEG 10.0f    // ASSUMED: MG90S, about 900 us per 90 degrees. Check with `wing r 45`
+#define WING_RIGHT_SIGN 1.0f      // flip so that positive turns each wing's cells upward
+#define WING_LEFT_SIGN -1.0f      // the left servo is mirrored
+#define WING_LIMIT_DEG 85.0f      // short of the servo's end stops, so it never stalls against them
+#define WING_PERIOD_S 0.4f        // one tracking step per period
+#define WING_SETTLE_S 0.25f       // ASSUMED: MG90S moves 12 degrees in about 0.1 s unloaded, so 0.25 s is generous
+#define WING_SWEEP_STEP_DEG 15.0f // start-up sweep: about 5 s across the whole range
+#define WING_START_STEP_DEG 6.0f
+#define WING_MIN_STEP_DEG 1.0f
+#define WING_MAX_STEP_DEG 12.0f
+#define WING_DARK_UW 5.0f         // ASSUMED: about 0.3 mA into 47 ohm. Set it above the room with the bulb off
+#define WING_NOISE 0.01f          // changes under 1 % count as no change

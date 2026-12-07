@@ -3,8 +3,12 @@
 #define PATPAT_CONFIG_H
 
 // ---- Wi-Fi (satellite is the access point, remote joins it) ----
-#define PP_WIFI_SSID      "PatPat-Satellite"
-#define PP_WIFI_PASSWORD  "patpat4760"          // >= 8 chars for WPA2. Change before demo.
+#define PP_WIFI_SSID      "PatPat-Sat"          // Nina's satellite network (satellite_combined)
+#define PP_WIFI_PASSWORD  "patpatsat"           // Nina's; >= 8 chars for WPA2
+#define PP_WIFI_CHANNEL   1                     // 2.4 GHz channel of the satellite's AP.
+                                                // SDK default is 3. If the link drops
+                                                // (loss climbs, then NONET), try 6 or 11.
+                                                // The remote finds any channel by itself.
 #define PP_SAT_IP         "192.168.4.1"
 #define PP_CMD_PORT       5000                  // remote -> satellite
 #define PP_TLM_PORT       5001                  // satellite -> remote

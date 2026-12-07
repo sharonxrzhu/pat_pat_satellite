@@ -1,0 +1,71 @@
+cmake_minimum_required(VERSION 3.13)
+
+set(PICO_BOARD pico2_w CACHE STRING "Board")
+include(pico_sdk_import.cmake)
+
+project(satellite C CXX ASM)
+# Combined Pat Pat satellite: Nina's firmware (src/, her pins and hardware) plus
+# Ashee's X15 remote receiver and Xinrong's face (ours/, ../satellite, ../common).
+set(PP_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
+pico_sdk_init()
+
+add_executable(satellite
+    src/main.c
+    src/motor.c
+    src/sensors.c
+    src/foc_math.c
+    src/pointing.c
+    src/eyes.c
+    src/servos.c
+    src/wings.c
+    src/link.c
+    src/selftest.c
+    src/ble.c
+    # [combined]
+    ours/remote_link.c
+    ours/drive.c
+    ours/face.c
+    ${PP_ROOT}/satellite/control.c
+    ${PP_ROOT}/common/protocol.c
+)
+# control.c includes "config.h" meaning OUR common/config.h, not Nina's src/config.h.
+set_source_files_properties(${PP_ROOT}/satellite/control.c PROPERTIES COMPILE_OPTIONS "-iquote${PP_ROOT}/common")
+
+target_compile_options(satellite PRIVATE -Wall -Wextra)
+
+target_link_libraries(satellite
+    pico_stdlib
+    pico_multicore
+    hardware_i2c
+    hardware_pwm
+    hardware_clocks
+)
+
+# Wi-Fi to the ground station (link.c), on boards with the radio. lwipopts.h is in src/.
+target_include_directories(satellite PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
+# [combined] after src/, so Nina's lwipopts.h / btstack_config.h / config.h win for everything else
+target_include_directories(satellite PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ours ${PP_ROOT}/satellite ${PP_ROOT}/common)
+if (PICO_CYW43_SUPPORTED)
+    target_sources(satellite PRIVATE src/dhcpserver.c)
+    target_link_libraries(satellite pico_cyw43_arch_lwip_poll)
+    target_compile_definitions(satellite PRIVATE LINK_HAS_WIFI=1 CYW43_HOST_NAME="patpat")
+    # Bluetooth LE (ble.c) on the same radio, so the Mac can stay on its own Wi-Fi. btstack_config.h is in src/.
+    target_link_libraries(satellite pico_btstack_ble pico_btstack_cyw43)
+    target_compile_definitions(satellite PRIVATE LINK_HAS_BLE=1)
+    pico_btstack_make_gatt_header(satellite PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/patpat.gatt)
+    suppress_btstack_warnings()
+    set_source_files_properties(${PICO_BTSTACK_PATH}/src/ble/sm.c PROPERTIES COMPILE_OPTIONS "-Wno-unused-function")
+    # To join your own network instead of making one: copy wifi.example.cmake to wifi.local.cmake (kept out of git)
+    include(${CMAKE_CURRENT_LIST_DIR}/wifi.local.cmake OPTIONAL)
+    if (WIFI_SSID)
+        target_compile_definitions(satellite PRIVATE WIFI_SSID="${WIFI_SSID}" WIFI_PASSWORD="${WIFI_PASSWORD}")
+    endif()
+else()
+    target_compile_definitions(satellite PRIVATE LINK_HAS_WIFI=0 LINK_HAS_BLE=0)
+endif()
+
+# Serial over the USB cable, not the UART pins
+pico_enable_stdio_usb(satellite 1)
+pico_enable_stdio_uart(satellite 0)
+
+pico_add_extra_outputs(satellite)
