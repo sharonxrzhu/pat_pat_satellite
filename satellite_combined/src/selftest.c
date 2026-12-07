@@ -154,9 +154,9 @@ static void judge_wing(const char *name, const char *pin, float mv, float uw, fl
 static void test_adc(const selftest_ctx_t *ctx) {
     (void)ctx;
     sensors_read_adc_all();
-    result("adc", "PASS", "Pico ADC: battery GP26, wings GP27 and GP28");
+    result("adc", "PASS", VBAT_SENSE ? "Pico ADC: battery GP26, wings GP27 and GP28" : "Pico ADC: wings GP27 and GP28 (GP26 unused, no divider)");
     float v = sensors.battery_ok ? sensors.vbat : 0.0f;
-    if (!VBAT_SENSE) result("adc.battery", "WARN", "not read: no divider fitted (VBAT_SENSE 0), watch the DROK display"); // [combined]
+    if (!VBAT_SENSE) result("adc.battery", "SKIP", "not read: no divider fitted (VBAT_SENSE 0), watch the DROK display"); // [combined]
     else if (v < VBAT_PRESENT) result("adc.battery", "WARN", "%.2f V: no battery, running on USB (or J1 pin 3 open)", v);
     else if (v < VBAT_CUTOFF) result("adc.battery", "FAIL", "%.2f V: under the %.1f V cutoff, charge it", v, VBAT_CUTOFF);
     else result("adc.battery", "PASS", "%.2f V (%d cells, %.2f V each)", v, BATTERY_CELLS, v / BATTERY_CELLS);
@@ -185,9 +185,9 @@ static void judge_magnet(const char *name, uint8_t st, uint8_t agc, uint16_t mag
     char at[32] = "";
     if (!isnan(angle_deg)) snprintf(at, sizeof at, ", angle %.1f deg", angle_deg);
     if (!(st & 0x20)) result(name, "FAIL", "no magnet seen (status 0x%02X): check the magnet and the gap", st);
-    else if (st & 0x10) result(name, "WARN", "magnet too weak or too far (agc %u of 255, magnitude %u)%s", agc, mag, at);
+    else if (st & 0x10) result(name, "WARN", "magnet too weak or too far (agc %u of 128 at 3.3 V, magnitude %u)%s", agc, mag, at);
     else if (st & 0x08) result(name, "WARN", "magnet too strong or too close (agc %u, magnitude %u)%s", agc, mag, at);
-    else result(name, "PASS", "magnet good: agc %u of 255, magnitude %u%s", agc, mag, at);
+    else result(name, "PASS", "magnet good: agc %u of 128 at 3.3 V (best near 64), magnitude %u%s", agc, mag, at);
 }
 
 static void test_encoders(void) {
@@ -195,7 +195,7 @@ static void test_encoders(void) {
     if (motor.fault == FAULT_NO_ENCODER && motor.enc_status == 0)
         result("enc.wheel", "FAIL", "wheel AS5600 (J7/J16, I2C1) not answering");
     else
-        judge_magnet("enc.wheel", motor.enc_status, motor.enc_agc, motor.enc_magnitude, NAN); // as of start-up or the last `clear`
+        judge_magnet("enc.wheel", motor.enc_status, motor.enc_agc, motor.enc_magnitude, NAN); // read again every second
     // bottom compass (GY-271) on this core's bus: a few readings, to see the field's size and steadiness
     if (!BODY_COMPASS) {
         result("enc.body", "SKIP", "bottom compass off (BODY_COMPASS 0)");
@@ -271,7 +271,11 @@ static void test_buzzer(void) {
 
 static void test_driver(const selftest_ctx_t *ctx) {
     bool nft = gpio_get(PIN_NFT);
-    if (ctx->vbat < VBAT_PRESENT)
+    if (!VBAT_SENSE) { // the pack isn't measured, so "no battery" and "no fault" look the same: nFT idles high either way
+        if (nft) result("driver", "PASS", "nFT high: no fault reported (also reads high with the pack unplugged: check the DROK display)");
+        else result("driver", "FAIL", "SimpleFOC pulls nFT low: a fault. Most likely on 2S: pack under the driver's "
+                    "~6.3 V lockout (check the DROK display); else over-current or heat");
+    } else if (ctx->vbat < VBAT_PRESENT)
         result("driver", "WARN", "no battery, so the SimpleFOC is unpowered; nFT reads %s", nft ? "high" : "low");
     else if (nft) result("driver", "PASS", "SimpleFOC powered, nFT high: no fault");
     else result("driver", "FAIL", "SimpleFOC pulls nFT low: it reports a fault (over-current, heat, low supply)");

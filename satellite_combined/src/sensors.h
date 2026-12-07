@@ -5,6 +5,13 @@
 
 typedef struct {
     bool gyro_ok, rear_ok, adc_ok, battery_ok, oled_ok, body_ok;
+    int16_t gyro_raw;      // last Z reading, counts (131 per deg/s); +/-32767 means past 250 deg/s
+    uint32_t gyro_same;    // readings in a row that came back exactly equal (a frozen or asleep MPU-6050)
+    uint32_t gyro_errors;  // failed reads since power-on
+    uint32_t gyro_reinits; // times it was set up again after freezing or not answering for a second
+    uint16_t rear_raw;     // last rear BH1750 count; 65535 means saturated
+    uint32_t rear_errors;  // failed reads since power-on
+    bool i2c0_clear; // SDA and SCL both high at start-up (false: a chip or a short holds the bus)
     // Bottom compass (GY-271): the body's angle against the magnet on the stand's fixed axle, 0..2 pi, once
     // calibrated (`calbody`). Zero is where the body was when calibration started, or where `calbody zero` was.
     float body_angle;
@@ -44,6 +51,8 @@ void sensors_body_zero(void);          // the body's angle here becomes 0
 bool sensors_body_reinit(void);        // look for the chip again and set it up (self-test, after re-plugging)
 // For the self-tests: is anything answering at this I2C0 address, read and write registers
 bool sensors_probe(uint8_t addr);
+bool i2c_bus_clear(unsigned sda, unsigned scl); // free a bus a chip is holding low; false: still stuck
+extern uint32_t i2c0_baud;                      // I2C0 speed the SDK set
 bool sensors_read_regs(uint8_t addr, uint8_t reg, uint8_t *buf, int n);
 bool sensors_write_reg(uint8_t addr, uint8_t reg, uint8_t value);
 void sensors_read_adc(void);       // every control step: both wings, and the battery every tenth call (Pico ADC)

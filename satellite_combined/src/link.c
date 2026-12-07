@@ -262,6 +262,20 @@ bool link_client(void) {
     return k.client != NULL;
 }
 
+int link_rssi(void) {
+    int32_t rssi;
+    if (k.mode == LINK_STATION && cyw43_wifi_get_rssi(&cyw43_state, &rssi) == 0) return (int)rssi;
+    return 0;
+}
+
+const char *link_mode(void) {
+    return mode_names[k.mode];
+}
+
+unsigned long link_dropped(void) {
+    return (unsigned long)k.dropped;
+}
+
 void link_print_status(void) {
     printf("wifi: %s", mode_names[k.mode]);
     if (link_up()) printf(", %s port %d, station %s", k.ip, LINK_TCP_PORT, k.client ? "connected" : "not connected");
@@ -280,6 +294,9 @@ void link_init(void) {}
 void link_poll(void) {}
 bool link_up(void) { return false; }
 bool link_client(void) { return false; }
+int link_rssi(void) { return 0; }
+const char *link_mode(void) { return "none"; }
+unsigned long link_dropped(void) { return 0; }
 void link_print_status(void) { printf("wifi and bluetooth: none on this board\n"); }
 
 #endif

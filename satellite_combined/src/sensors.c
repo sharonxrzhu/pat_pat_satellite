@@ -12,7 +12,6 @@
 #include "pico/time.h"
 
 #define I2C_BUS i2c0
-#define I2C_HZ 400000
 #define TIMEOUT_US 2000
 
 #define DEG_TO_RAD 0.0174532925f
@@ -133,7 +132,13 @@ int oled_send_page(const uint8_t *frame, int page) {
 
 static bool read_raw_gyro(float *dps) {
     int16_t raw;
-    if (!read16(ADDR_MPU, MPU_GYRO_ZOUT_H, &raw)) return false;
+    if (!read16(ADDR_MPU, MPU_GYRO_ZOUT_H, &raw)) {
+        sensors.gyro_errors++;
+        return false;
+    }
+    // a live gyro's last bits always wobble; exactly the same value many times means it stopped updating
+    sensors.gyro_same = raw == sensors.gyro_raw ? sensors.gyro_same + 1 : 0;
+    sensors.gyro_raw = raw;
     *dps = (float)raw / MPU_LSB_PER_DPS;
     return true;
 }
@@ -151,16 +156,39 @@ void sensors_calibrate_gyro(void) {
     sensors.gyro_bias = n > 0 ? sum / (float)n * DEG_TO_RAD : 0.0f;
 }
 
+static bool gyro_setup(void) {
+    bool ok = write8(ADDR_MPU, MPU_PWR_MGMT_1, 0x01); // wake up (it starts asleep), clock from the gyro
+    ok = write8(ADDR_MPU, MPU_SMPLRT_DIV, 9) && ok;  // 100 samples/s
+    ok = write8(ADDR_MPU, MPU_CONFIG, 0x03) && ok;   // 44 Hz filter, keeps wheel shake out
+    ok = write8(ADDR_MPU, MPU_GYRO_CONFIG, 0x00) && ok; // +/- 250 deg/s
+    return ok;
+}
+
 void sensors_read_gyro(void) {
     float dps;
+    // A gyro that dipped below its own brown-out (servo or wheel surge) restarts asleep: its reading freezes or
+    // the reads fail. After a second of that, set it up again (at most once a second).
+    static uint32_t bad_reads;
+    if (sensors.gyro_same >= 100 || bad_reads >= 100) {
+        sensors.gyro_reinits++;
+        gyro_setup();
+        sensors.gyro_same = 0;
+        bad_reads = 0;
+    }
     sensors.gyro_ok = read_raw_gyro(&dps);
+    bad_reads = sensors.gyro_ok ? 0 : bad_reads + 1;
     if (sensors.gyro_ok) sensors.gyro = dps * DEG_TO_RAD - sensors.gyro_bias;
 }
 
 void sensors_read_rear(void) {
     uint8_t b[2];
     sensors.rear_ok = i2c_read_timeout_us(I2C_BUS, ADDR_BH_REAR, b, 2, false, TIMEOUT_US) == 2;
-    if (sensors.rear_ok) sensors.lux_rear = (float)((b[0] << 8) | b[1]) * BH_LUX_PER_COUNT;
+    if (sensors.rear_ok) {
+        sensors.rear_raw = (uint16_t)((b[0] << 8) | b[1]);
+        sensors.lux_rear = (float)sensors.rear_raw * BH_LUX_PER_COUNT;
+    } else {
+        sensors.rear_errors++;
+    }
 }
 
 // --- Bottom compass ------------------------------------------------------------------------------------
@@ -400,11 +428,13 @@ void sensors_read_adc(void) {
         store_wing(0, adc_mean(ADC_WING_RIGHT_INPUT, ADC_WING_SAMPLES));
         store_wing(1, adc_mean(ADC_WING_LEFT_INPUT, ADC_WING_SAMPLES));
     }
+#if VBAT_SENSE // no divider fitted: GP26 is left alone and battery_ok stays false, so nothing reads a floating pin
     if (slot++ % 10 == 0) {
         float volts = adc_mean(ADC_BATTERY_INPUT, ADC_BATTERY_SAMPLES) * ADC_FULL_SCALE_V / ADC_COUNTS;
         sensors.vbat = volts * VBAT_DIVIDER;
         sensors.battery_ok = true;
     }
+#endif
 }
 
 void sensors_solar(bool on) {
@@ -425,17 +455,43 @@ void sensors_read_adc_all(void) {
     sensors_read_adc();
 }
 
+uint32_t i2c0_baud; // what the SDK actually set, for `status`
+
+// A chip cut off mid-read (reset, Wi-Fi update reboot) can hold SDA low for ever and block the bus.
+// Clock SCL until it lets go (at most 9 bits), then send a STOP. Returns false if SDA is still stuck.
+bool i2c_bus_clear(unsigned sda, unsigned scl) {
+    gpio_init(sda);
+    gpio_init(scl);
+    gpio_pull_up(sda);
+    gpio_pull_up(scl);
+    gpio_set_dir(sda, GPIO_IN);
+    gpio_set_dir(scl, GPIO_IN); // released: pulled high
+    sleep_us(10);
+    for (int i = 0; i < 9 && !gpio_get(sda); i++) {
+        gpio_put(scl, 0);
+        gpio_set_dir(scl, GPIO_OUT);
+        sleep_us(5);
+        gpio_set_dir(scl, GPIO_IN);
+        sleep_us(5);
+    }
+    // STOP: SDA low to high while SCL is high
+    gpio_put(sda, 0);
+    gpio_set_dir(sda, GPIO_OUT);
+    sleep_us(5);
+    gpio_set_dir(sda, GPIO_IN);
+    sleep_us(5);
+    return gpio_get(sda) && gpio_get(scl);
+}
+
 void sensors_init(void) {
-    i2c_init(I2C_BUS, I2C_HZ);
+    sensors.i2c0_clear = i2c_bus_clear(PIN_SDA0, PIN_SCL0);
+    i2c0_baud = i2c_init(I2C_BUS, I2C0_HZ);
     gpio_set_function(PIN_SDA0, GPIO_FUNC_I2C);
     gpio_set_function(PIN_SCL0, GPIO_FUNC_I2C);
     gpio_pull_up(PIN_SDA0); // weak backup for boards without their own pull-ups
     gpio_pull_up(PIN_SCL0);
 
-    sensors.gyro_ok = write8(ADDR_MPU, MPU_PWR_MGMT_1, 0x01); // wake up, clock from the gyro
-    write8(ADDR_MPU, MPU_SMPLRT_DIV, 9);                      // 100 samples/s
-    write8(ADDR_MPU, MPU_CONFIG, 0x03);                       // 44 Hz filter, keeps wheel shake out
-    write8(ADDR_MPU, MPU_GYRO_CONFIG, 0x00);                  // +/- 250 deg/s
+    sensors.gyro_ok = gyro_setup();
 
     uint8_t on = BH_POWER_ON, mode = BH_CONTINUOUS_LOW_RES;
     sensors.rear_ok = write_bytes(ADDR_BH_REAR, &on, 1) && write_bytes(ADDR_BH_REAR, &mode, 1);
@@ -451,7 +507,9 @@ void sensors_init(void) {
     }
 
     adc_init();
+#if VBAT_SENSE
     adc_gpio_init(PIN_ADC_BATTERY); // analog: no digital input, no pulls
+#endif
     sensors_solar(SOLAR_SENSE);
     sensors.adc_ok = true; // inside the Pico: nothing to answer or not
     sensors.wing_right_range = sensors.wing_left_range = ADC_FULL_SCALE_V;

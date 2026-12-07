@@ -24,6 +24,7 @@ static uint32_t        rx_bad;
 static bool            stop_evt;
 static rl_facts_t      facts;
 static uint8_t         last_mode = 0xFF;
+static bool            enabled;
 
 static void send_tlm(const ip_addr_t *to, uint32_t ack_seq, pp_result_t res, uint64_t now) {
     pp_tlm_msg_t t = {
@@ -62,8 +63,13 @@ static void cmd_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_ad
     send_tlm(addr, m.seq, r, now);          // ACK every command (the remote measures RTT)
 }
 
-void remote_link_init(void) {
+void remote_link_init(bool on) {
     ctl_init(&ctl);
+    enabled = on;
+    if (!on) {
+        printf("remote: off (REMOTE_ENABLE 0): turn from the ground station's Controller page\n");
+        return;
+    }
     cmd_pcb = udp_new_ip_type(IPADDR_TYPE_ANY);
     tlm_pcb = udp_new_ip_type(IPADDR_TYPE_ANY);
     if (!cmd_pcb || !tlm_pcb || udp_bind(cmd_pcb, IP_ANY_TYPE, PP_CMD_PORT) != ERR_OK) {
@@ -78,6 +84,7 @@ void remote_link_tick(const rl_facts_t *f) {
     static uint64_t next_tlm;
     uint64_t now = time_us_64();
     facts = *f;
+    if (!enabled) return; // the face reads `facts`; the remote's state machine and telemetry stay quiet
     ctl_set_fault(&ctl, f->fault);
     ctl_tick(&ctl, now);
     if (ctl.mode != last_mode) {
@@ -111,6 +118,10 @@ bool remote_link_take_stop(void) {
 bool remote_link_connected(void) { return ctl_link_ok(&ctl, time_us_64()); }
 
 void remote_link_print_status(void) {
+    if (!enabled) {
+        printf("remote: off (REMOTE_ENABLE 0)\n");
+        return;
+    }
     printf("remote: mode %s, rate %d cdeg/s, linked %d, owner %08lx, ok %lu, rejected %lu, bad %lu, gaps %lu\n",
            pp_mode_name(ctl.mode), ctl.rate_cdps, remote_link_connected(), (unsigned long)ctl.owner,
            (unsigned long)ctl.rx_ok, (unsigned long)ctl.rx_rejected, (unsigned long)rx_bad,
@@ -120,11 +131,13 @@ void remote_link_print_status(void) {
 // Xinrong's face reads this (it was in satellite/main.c before).
 void patpat_get_snapshot(patpat_snapshot_t *out) {
     uint64_t now = time_us_64();
+    static const pp_mode_t from_rl[] = {[RL_IDLE] = MODE_IDLE, [RL_TURN] = MODE_MANUAL, [RL_AUTO] = MODE_AUTO,
+                                        [RL_DANCE] = MODE_DANCE, [RL_SAFE] = MODE_SAFE};
     *out = (patpat_snapshot_t){
-        .mode = (pp_mode_t)ctl.mode,
-        .target_rate_cdps = ctl.rate_cdps,
+        .mode = enabled ? (pp_mode_t)ctl.mode : from_rl[facts.face_mode],
+        .target_rate_cdps = enabled ? ctl.rate_cdps : facts.face_rate_cdps,
         .last_command_ms = (uint32_t)(ctl.last_rx_us / 1000),
-        .link_ok = ctl_link_ok(&ctl, now),
+        .link_ok = enabled ? ctl_link_ok(&ctl, now) : facts.station,
         .fault = facts.fault,
         .measured_rate_cdps = facts.measured_rate_cdps,
         .sun = facts.sun,

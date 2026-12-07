@@ -4,6 +4,7 @@
 
 #include "config.h"
 #include "foc_math.h"
+#include "sensors.h"
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
 #include "hardware/i2c.h"
@@ -13,7 +14,6 @@
 #include "pico/time.h"
 
 #define I2C_BUS i2c1
-#define I2C_HZ 400000 // the BH1750s share the bus and top out here
 #define I2C_TIMEOUT_US 1000
 
 #define AS5600_RAW_ANGLE 0x0C
@@ -111,6 +111,32 @@ static bool encoder_setup(void) {
     return i2c_write_timeout_us(I2C_BUS, ADDR_AS5600, &reg, 1, false, I2C_TIMEOUT_US) == 1;
 }
 
+// Once a second the magnet is checked again, spread over three ticks so no tick runs long:
+//   1: AGC and MAGNITUDE (no angle this tick: one skipped read, well inside ENCODER_GAP_US)
+//   2: STATUS plus the angle, in one read starting at 0x0B
+//   3: pointer back on RAW ANGLE, then the usual read
+static bool read_agc_magnitude(void) {
+    uint8_t b[3];
+    if (!read_reg(ADDR_AS5600, 0x1A, b, 3)) return false;
+    motor.enc_agc = b[0];
+    motor.enc_magnitude = (uint16_t)(((b[1] & 0x0F) << 8) | b[2]);
+    return true;
+}
+
+static bool read_status_angle(uint16_t *raw) {
+    uint8_t b[3];
+    if (!read_reg(ADDR_AS5600, AS5600_STATUS, b, 3)) return false; // STATUS, RAW ANGLE high, low
+    motor.enc_status = b[0];
+    *raw = (uint16_t)(((b[1] & 0x0F) << 8) | b[2]);
+    return true;
+}
+
+static bool read_angle_after_status(uint16_t *raw) {
+    uint8_t reg = AS5600_RAW_ANGLE;
+    if (i2c_write_timeout_us(I2C_BUS, ADDR_AS5600, &reg, 1, false, I2C_TIMEOUT_US) != 1) return false;
+    return read_raw_angle(raw);
+}
+
 static bool light_setup(uint8_t addr) {
     uint8_t on = BH_POWER_ON, mode = BH_CONTINUOUS_LOW_RES;
     return i2c_write_timeout_us(I2C_BUS, addr, &on, 1, false, I2C_TIMEOUT_US) == 1 &&
@@ -139,6 +165,9 @@ static struct {
     float wrong_time, wrong_from; // runaway check
     int divider;
     uint32_t light_tick;
+    uint32_t magnet_tick; // counts to a second, then the magnet check runs (steps 1-3)
+    int magnet_step;
+    int32_t pos, pos_lo, pos_hi; // encoder counts summed, and their range this second, for the jitter
 
     wheel_pi_t pi;
     motor_limits_t limits;
@@ -266,8 +295,9 @@ static void align_tick(void) {
 }
 
 static void lights_tick(void) {
-    if (m.light_tick == 0) motor.left_ok = light_read(ADDR_BH_FRONT_LEFT, &motor.lux_left);
-    if (m.light_tick == BH_PERIOD_TICKS / 2) motor.right_ok = light_read(ADDR_BH_FRONT_RIGHT, &motor.lux_right);
+    if (m.light_tick == 0 && !(motor.left_ok = light_read(ADDR_BH_FRONT_LEFT, &motor.lux_left))) motor.light_errors[0]++;
+    if (m.light_tick == BH_PERIOD_TICKS / 2 && !(motor.right_ok = light_read(ADDR_BH_FRONT_RIGHT, &motor.lux_right)))
+        motor.light_errors[1]++;
     if (++m.light_tick >= BH_PERIOD_TICKS) m.light_tick = 0;
 }
 
@@ -307,10 +337,40 @@ static void tick(void) {
     check_core0();
 
     uint16_t raw;
-    if (m.have_angle && read_raw_angle(&raw)) {
+    bool got = false, skipped = false;
+    if (m.have_angle) {
+        if (m.magnet_step == 0 && ++m.magnet_tick >= 1000000 / FOC_PERIOD_US && motor.state != MOTOR_ALIGN &&
+            m.light_tick == BH_PERIOD_TICKS / 4) { // clear of both light reads
+            m.magnet_tick = 0;
+            m.magnet_step = 1;
+        }
+        switch (m.magnet_step) {
+        case 1:
+            got = read_agc_magnitude(); // no angle this tick
+            if (got) skipped = true;
+            m.magnet_step = 2;
+            got = false;
+            break;
+        case 2:
+            got = read_status_angle(&raw);
+            m.magnet_step = 3;
+            break;
+        case 3:
+            got = read_angle_after_status(&raw);
+            m.magnet_step = 0;
+            break;
+        default:
+            got = read_raw_angle(&raw);
+        }
+        if (!got && !skipped) motor.enc_errors++;
+    }
+    if (skipped) {
+        // nothing read this tick: the angle and speed carry on from the last read
+    } else if (got) {
         int16_t d = counts_delta(raw, m.last_raw);
         m.last_raw = raw;
         m.raw = raw;
+        motor.enc_raw = raw;
         uint64_t now = time_us_64();
         uint32_t gap = (uint32_t)(now - m.last_read_us);
         m.last_read_us = now;
@@ -319,6 +379,15 @@ static void tick(void) {
             m.window_us += gap;
         }
         if (motor.state == MOTOR_ALIGN) m.moved_counts += d;
+        // jitter: how far the reading wanders in a second. Still wheel: a few counts; a wobbly or weak magnet: more
+        m.pos += d;
+        if (m.pos < m.pos_lo) m.pos_lo = m.pos;
+        if (m.pos > m.pos_hi) m.pos_hi = m.pos;
+        if (m.magnet_tick == 0 && m.magnet_step == 3) { // once a second
+            int32_t span = m.pos_hi - m.pos_lo;
+            motor.enc_jitter = span < 60 ? (int16_t)span : -1; // -1: it was turning, so no jitter figure
+            m.pos_lo = m.pos_hi = m.pos;
+        }
         m.encoder_fails = 0;
     } else if (++m.encoder_fails > ENCODER_FAILS_ALLOWED && motor.state != MOTOR_FAULT) {
         fail(FAULT_NO_ENCODER);
@@ -400,13 +469,15 @@ void motor_start(void) {
     gpio_pull_up(PIN_NFT); // the driver only ever pulls this low
     pwm_setup();
 
-    i2c_init(I2C_BUS, I2C_HZ);
+    motor.i2c1_clear = i2c_bus_clear(PIN_SDA1, PIN_SCL1);
+    motor.i2c1_baud = i2c_init(I2C_BUS, I2C1_HZ); // I2C1_HZ in config.h: the BH1750s share the bus and top out at 400k
     gpio_set_function(PIN_SDA1, GPIO_FUNC_I2C);
     gpio_set_function(PIN_SCL1, GPIO_FUNC_I2C);
     gpio_pull_up(PIN_SDA1); // weak backup for boards without their own pull-ups
     gpio_pull_up(PIN_SCL1);
 
     motor.vbus = VBAT_NOMINAL;
+    motor.enc_jitter = -1; // no figure until a still second has been seen
     m.pi.kp = WHEEL_KP;
     m.pi.ki = WHEEL_KI;
     m.lambda = motor_lambda(MOTOR_KV);

@@ -12,6 +12,8 @@
 #include "eyes.h"
 #include "foc_math.h"
 #include "hardware/gpio.h"
+#include "hardware/structs/powman.h"
+#include "ble.h"
 #include "link.h"
 #include "ota.h"
 #include "motor.h"
@@ -33,10 +35,11 @@
 #define TICK_US (1000000 / POINT_HZ)
 #define LOW_BATTERY_TICKS POINT_HZ // one second below the cutoff
 
-typedef enum { MODE_IDLE, MODE_WHEEL, MODE_POINT, MODE_REMOTE } run_mode_t; // [combined] MODE_REMOTE: X15 stick
+typedef enum { MODE_IDLE, MODE_WHEEL, MODE_POINT, MODE_TURN } run_mode_t; // [combined] MODE_TURN: body turns at a set rate
 
 static pointing_t point;
 static wing_t wing_right, wing_left;
+static const char *reset_reason = "?"; // why the chip last started, read once at power-on
 static bool servos_live[2]; // pulses going out, so the servo holds its angle
 static run_mode_t mode = MODE_IDLE;
 static float manual_target = 0.0f; // rad/s
@@ -53,7 +56,8 @@ static bool tired = false;     // [combined] showing the tired face
 static int beep_ticks = 0; // buzzer stays on while this counts down, one per control tick
 // [combined]
 static drive_t drive;            // stick -> wheel speed (Nina's rate loop, ours/drive.c)
-static float remote_rate = 0.0f; // rad/s anticlockwise, what the stick asks for
+static float remote_rate = 0.0f; // rad/s anticlockwise: the body rate asked for (Controller page or X15 stick)
+static void turn_command(const char *arg); // [combined] below, with the rest of the turning
 static bool nina_eyes = false;   // `face nina` shows Nina's eyes instead of Xinrong's face
 
 static void beep(int ms) {
@@ -128,7 +132,7 @@ static void start_pointing(void) {
 }
 
 static const char *state_names[] = {"off", "aligning", "running", "fault"};
-static const char *mode_names[] = {"idle", "wheel", "point", "remote"};
+static const char *mode_names[] = {"idle", "wheel", "point", "turn"};
 static const char *point_names[] = {"search", "turn", "locked", "unloading"};
 static const char *wing_names[] = {"holding", "tracking", "dark", "sweeping"};
 
@@ -138,6 +142,9 @@ static void print_status(void) {
     printf("sun error %.1f deg, gyro %.3f rad/s, wheel %.0f rpm (asked %.0f)\n", point.sun.error * RAD_TO_DEG,
            sensors.gyro * GYRO_SIGN, motor.speed * RAD_TO_RPM, motor.target * RAD_TO_RPM);
     printf("light left %.0f right %.0f rear %.0f lux\n", motor.lux_left, motor.lux_right, sensors.lux_rear);
+    printf("i2c0 %lu Hz%s, i2c1 %lu Hz%s, last reset: %s\n", (unsigned long)i2c0_baud,
+           sensors.i2c0_clear ? "" : " (was stuck low at start)", (unsigned long)motor.i2c1_baud,
+           motor.i2c1_clear ? "" : " (was stuck low at start)", reset_reason);
 #if VBAT_SENSE
     printf("battery %.2f V\n", battery_volts());
 #else
@@ -348,6 +355,8 @@ static void run_command(char *line) {
         screen_period_ms = arg && !strcmp(arg, "on") ? 1000 / hz : 0;
     } else if (!strcmp(word, "ota")) {
         ota_print_status();
+    } else if (!strcmp(word, "turn")) { // [combined] turn <deg/s> | turn off: the Controller page
+        turn_command(arg);
     } else if (!strcmp(word, "face")) { // [combined] face xinrong | face nina
         nina_eyes = arg && !strcmp(arg, "nina");
         printf("face: %s\n", nina_eyes ? "Nina's eyes" : "Xinrong's face");
@@ -360,7 +369,7 @@ static void run_command(char *line) {
     } else {
         printf("commands: status, point, wheel <rpm>, stop, wings on|off, solar on|off, wing r|l <deg>, clear, log on|off, "
                "calgyro, calbody [zero|done|stop], bodycal [numbers], beep [ms], set <name> <value>, test [name], tele on [hz]|off, wifi, ota, ping, "
-               "mood <idle|search|turn|happy|worried|startled|tired|fault|auto>, screen on [hz]|off, face xinrong|nina\n");
+               "mood <idle|search|turn|happy|worried|startled|tired|fault|auto>, screen on [hz]|off, face xinrong|nina, turn <deg/s>|off\n");
     }
 }
 
@@ -444,7 +453,7 @@ static void control_step(void) {
             pointing_reset(&point, wheel);
             motor.target = 0.0f;
         }
-    } else if (mode == MODE_REMOTE) { // [combined] X15 stick: body rate -> wheel speed
+    } else if (mode == MODE_TURN) { // [combined] X15 stick: body rate -> wheel speed
         float cmd = drive_step(&drive, &point.cfg, remote_rate, sensors.gyro * GYRO_SIGN, 1.0f / POINT_HZ);
         if (motor.state == MOTOR_RUN) {
             motor.target = cmd * WHEEL_SIGN;
@@ -461,7 +470,7 @@ static void control_step(void) {
     static int gyro_bad, light_bad;
     gyro_bad = sensors.gyro_ok ? 0 : gyro_bad + 1;
     light_bad = motor.left_ok && motor.right_ok ? 0 : light_bad + 1;
-    if (((mode == MODE_POINT || mode == MODE_REMOTE) && gyro_bad > POINT_HZ / 5) ||
+    if (((mode == MODE_POINT || mode == MODE_TURN) && gyro_bad > POINT_HZ / 5) ||
         (mode == MODE_POINT && light_bad > POINT_HZ / 5)) {
         stop();
         printf("%s stopped answering, motor off\n", gyro_bad ? "gyro" : "front light sensor");
@@ -480,10 +489,70 @@ static void control_step(void) {
     }
 }
 
-// [combined] What the X15 remote wants, applied with Nina's own functions.
-//   stick / triggers / D-pad -> MODE_REMOTE, body turns at the stick's rate
-//   stick released / link lost -> stays in MODE_REMOTE at rate 0: holds still, unloads the wheel
-//   Y (AUTO) -> start_pointing()      B (STOP) -> stop()      A (DANCE) -> rate follows the dance steps
+// [combined] Body turning, MODE_TURN: the body turns at a rate asked for, the gyro closing the loop (ours/drive.c).
+// Two things can ask, chosen by REMOTE_ENABLE in config.h:
+//   0 (now): the ground station's Controller page, with `turn <deg/s>` (+ = anticlockwise from above). The page
+//     repeats it every 0.5 s; if it stops for TURN_HOLD_MS (page closed, laptop asleep, link lost) the rate
+//     drops to 0 and the body holds still. `turn off` (or `stop`) turns the motor off.
+//   1: Ashee's X15 remote. Stick -> MODE_TURN at the stick's rate; Y -> start_pointing(); B -> stop();
+//     A -> rate follows the dance steps; stick released / link lost -> rate 0, holds still.
+// Either way, once nothing asks for a turn the wheel unloads and then the motor turns off (REMOTE_IDLE_STOP_MS).
+static float ground_rate;          // rad/s anticlockwise, from `turn`
+static uint32_t ground_rate_ms;    // when `turn` last came
+
+static bool start_turning(void) {
+    if (mode == MODE_TURN) return true;
+    // the gyro closes the loop: a dead gyro reads "stuck" and would ramp the wheel to its limit
+    if (!sensors.gyro_ok) {
+        printf("refused: the gyro is not answering\n");
+        return false;
+    }
+    if (!battery_ready()) return false;
+    drive_reset(&drive, motor.state == MOTOR_RUN ? motor.speed * WHEEL_SIGN : 0.0f);
+    motor.want_run = true;
+    mode = MODE_TURN;
+    return true;
+}
+
+// `turn <deg/s>` | `turn off`. Has to be repeated within TURN_HOLD_MS (the Controller page sends it twice a
+// second); when it stops coming the body holds still, the wheel unloads and the motor goes off.
+static void turn_command(const char *arg) {
+    if (REMOTE_ENABLE) {
+        printf("refused: the X15 remote is in charge of turning (REMOTE_ENABLE 1)\n");
+        return;
+    }
+    if (!arg) {
+        printf("turn: %s, asked %.1f deg/s (+ anticlockwise), body %.1f deg/s\n", mode == MODE_TURN ? "on" : "off",
+               remote_rate * RAD_TO_DEG, sensors.gyro * GYRO_SIGN * RAD_TO_DEG);
+        return;
+    }
+    if (!strcmp(arg, "off")) {
+        if (mode == MODE_TURN) {
+            stop();
+            printf("turn: off, motor off\n");
+        }
+        return;
+    }
+    float dps = strtof(arg, NULL);
+    if (!isfinite(dps)) dps = 0.0f;
+    float rate = clampf(dps / RAD_TO_DEG, -point.cfg.max_rate, point.cfg.max_rate);
+    uint32_t ms = to_ms_since_boot(get_absolute_time());
+    bool was = mode == MODE_TURN, changed = rate != ground_rate;
+    if (!start_turning()) return; // `turn 0` too: the controller's "hold still" holds against bumps
+    ground_rate = rate;
+    ground_rate_ms = ms;
+    if (mode == MODE_TURN && (!was || changed)) // the page repeats it twice a second: say so only when it changes
+        printf("turn: %.1f deg/s %s\n", fabsf(rate) * RAD_TO_DEG,
+               rate > 0.0f ? "anticlockwise" : rate < 0.0f ? "clockwise" : "(holding still)");
+}
+
+static rl_mode_t face_mode(void) { // what the face shows while the remote is off: Nina's own mode
+    if (motor.state == MOTOR_FAULT) return RL_SAFE;
+    if (mode == MODE_POINT) return RL_AUTO;
+    if (mode == MODE_TURN || mode == MODE_WHEEL) return RL_TURN;
+    return RL_IDLE;
+}
+
 static void remote_step(uint32_t ms) {
     float lux = motor.lux_left > motor.lux_right ? motor.lux_left : motor.lux_right;
     if (sensors.lux_rear > lux) lux = sensors.lux_rear;
@@ -504,52 +573,53 @@ static void remote_step(uint32_t ms) {
         .energy = !VBAT_SENSE ? (tired ? 0 : (uint8_t)clampf(100.0f - tiredness, 20.0f, 100.0f)) :
                   v < VBAT_PRESENT ? 100 : (uint8_t)clampf((v - VBAT_CUTOFF) / (VBAT_NOMINAL + 0.5f * BATTERY_CELLS - VBAT_CUTOFF) * 100.0f, 0.0f, 100.0f),
         .measured_rate_cdps = (int16_t)clampf(-sensors.gyro * GYRO_SIGN * RAD_TO_DEG * 100.0f, -32000.0f, 32000.0f),
+        // remote off: the face follows Nina's mode, and is awake while a ground station is connected
+        .face_mode = face_mode(),
+        .face_rate_cdps = (int16_t)clampf(-remote_rate * RAD_TO_DEG * 100.0f, -32000.0f, 32000.0f),
+        .station = link_client() || ble_connected(),
     };
     remote_link_tick(&f);
 
-    if (remote_link_take_stop()) {
-        stop();
-        printf("remote: STOP, motor off\n");
-    }
-    static rl_mode_t last = RL_IDLE;
-    rl_mode_t rm = remote_link_mode();
-    if (ota_busy()) { // [combined] a firmware update is being written: the remote may not start the motor
-        last = rm;
-        remote_rate = 0.0f;
-        return;
-    }
-    if (rm != last) {
-        if (rm == RL_AUTO) {
-            start_pointing();
-        } else if ((rm == RL_TURN || rm == RL_DANCE) && mode != MODE_REMOTE) {
-            // the stick sets a body rate and the gyro closes the loop: a dead gyro would read "stuck" and ramp the
-            // wheel to its limit, so refuse as start_pointing() does
-            if (!sensors.gyro_ok) {
-                printf("remote: refused, the gyro is not answering\n");
-            } else if (battery_ready()) {
-                drive_reset(&drive, motor.state == MOTOR_RUN ? motor.speed * WHEEL_SIGN : 0.0f);
-                motor.want_run = true;
-                mode = MODE_REMOTE;
-            }
-        } else if (rm == RL_SAFE) {
+    bool asking; // something wants the body turned right now
+    if (!REMOTE_ENABLE) {
+        bool fresh = ms - ground_rate_ms < TURN_HOLD_MS;
+        remote_rate = mode == MODE_TURN && fresh ? ground_rate : 0.0f;
+        asking = mode == MODE_TURN && fresh; // `turn 0` repeated: actively hold the body still, motor stays on
+        if (ota_busy()) remote_rate = 0.0f;
+    } else {
+        if (remote_link_take_stop()) {
             stop();
+            printf("remote: STOP, motor off\n");
         }
-        last = rm;
+        static rl_mode_t last = RL_IDLE;
+        rl_mode_t rm = remote_link_mode();
+        if (ota_busy()) { // a firmware update is being written: the remote may not start the motor
+            last = rm;
+            remote_rate = 0.0f;
+            return;
+        }
+        if (rm != last) {
+            if (rm == RL_AUTO) start_pointing();
+            else if (rm == RL_TURN || rm == RL_DANCE) start_turning();
+            else if (rm == RL_SAFE) stop();
+            last = rm;
+        }
+        remote_rate = (rm == RL_TURN || rm == RL_DANCE) ? remote_link_rate() : 0.0f;
+        // a dance pause or a just-released stick still counts as busy: stopping then would leave the remote's mode
+        // stuck where pressing again changes nothing
+        asking = rm == RL_TURN || rm == RL_DANCE;
     }
-    remote_rate = (rm == RL_TURN || rm == RL_DANCE) ? remote_link_rate() : 0.0f;
 
-    // Stick let go, remote gone or link lost: MODE_REMOTE holds still and unloads the wheel, but with no battery
-    // reading (VBAT_SENSE 0) nothing else would ever turn the motor off. Once the wheel has bled down, or after
-    // REMOTE_IDLE_STOP_MS whatever it is doing, stop: the driver goes off and the pack is not run flat.
+    // Nothing asking: MODE_TURN holds still and unloads the wheel, but with no battery reading (VBAT_SENSE 0)
+    // nothing else would ever turn the motor off. Once the wheel has bled down, or after REMOTE_IDLE_STOP_MS
+    // whatever it is doing, stop: the driver goes off and the pack is not run flat.
     static uint32_t idle_since;
-    // (only once the remote itself has left TURN/DANCE: a dance pause or a just-released stick still counts as busy,
-    // and stopping then would leave the remote's mode stuck where pressing again changes nothing)
-    if (mode == MODE_REMOTE && rm != RL_TURN && rm != RL_DANCE) {
+    if (mode == MODE_TURN && !asking) {
         if (!idle_since) idle_since = ms | 1u;
         bool bled = fabsf(motor.speed) * RAD_TO_RPM < REMOTE_STOP_RPM && fabsf(sensors.gyro) < 0.05f;
         if ((bled && ms - idle_since > REMOTE_SETTLE_MS) || ms - idle_since > REMOTE_IDLE_STOP_MS) {
             stop();
-            printf("remote: idle, motor off\n");
+            printf("turn: nothing asked, wheel unloaded, motor off\n");
             idle_since = 0;
         }
     } else {
@@ -593,7 +663,7 @@ static mood_t choose_mood(uint32_t ms) {
     if (low_battery || tired) return MOOD_TIRED; // [combined] tired from use when there is no divider
     if (fabsf(motor.speed) * RAD_TO_RPM > STARTLED_RPM) return MOOD_STARTLED;
     if (mode == MODE_IDLE) return MOOD_IDLE;
-    if (mode == MODE_WHEEL || mode == MODE_REMOTE) return MOOD_TURN;
+    if (mode == MODE_WHEEL || mode == MODE_TURN) return MOOD_TURN;
     if (point.state == POINT_LOCKED) return MOOD_HAPPY;
     if (searching) return ms - search_since > WORRIED_AFTER_MS ? MOOD_WORRIED : MOOD_SEARCH;
     return MOOD_TURN;
@@ -627,26 +697,67 @@ static void log_line(uint32_t ms) {
 
 // One line of JSON for the ground station: "TEL {...}"
 static void tele_line(uint32_t ms) {
+    char vbat_json[12] = "null"; // no divider (VBAT_SENSE 0): not read, so not a number
+    if (VBAT_SENSE) snprintf(vbat_json, sizeof vbat_json, "%.2f", battery_volts());
     printf("TEL {\"t\":%lu,\"mode\":\"%s\",\"point\":\"%s\",\"motor\":\"%s\",\"fault\":\"%s\","
            "\"sun\":%.2f,\"gyro\":%.4f,\"wheel\":%.0f,\"cmd\":%.0f,\"volts\":%.2f,"
            "\"lux\":[%.0f,%.0f,%.0f],\"wing_uw\":[%.1f,%.1f],\"wing_mv\":[%.2f,%.2f],\"wing_deg\":[%.1f,%.1f],"
-           "\"wing_state\":[\"%s\",\"%s\"],\"vbat\":%.2f,\"body\":%.1f,\"body_cal\":%d,\"body_g\":%.2f,"
+           "\"wing_state\":[\"%s\",\"%s\"],\"vbat\":%s,\"body\":%.1f,\"body_cal\":%d,\"body_g\":%.2f,"
            "\"body_sat\":%d,\"calbody\":%d,\"low_battery\":%d,"
            "\"seen\":{\"gyro\":%d,\"rear\":%d,\"left\":%d,\"right\":%d,\"adc\":%d,\"oled\":%d,\"body\":%d},"
-           "\"loop_us\":%lu,\"late\":%lu,\"mood\":\"%s\"}\n",
+           "\"loop_us\":%lu,\"late\":%lu,\"mood\":\"%s\","
+           "\"turn\":%.1f,\"solar\":%d,\"compass\":%d,\"vbat_sense\":%d,\"tired\":%.0f,\"is_tired\":%d,"
+           "\"remote\":%d,\"face\":\"%s\"}\n",
            (unsigned long)ms, mode_names[mode], point_names[point.state], state_names[motor.state],
            motor_fault_name(motor.fault), point.sun.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN,
            motor.speed * RAD_TO_RPM, motor.target * RAD_TO_RPM, motor.volts, motor.lux_left, motor.lux_right,
            sensors.lux_rear, sensors.wing_right_uw, sensors.wing_left_uw, sensors.wing_right_mv, sensors.wing_left_mv,
            wing_right.angle_deg, wing_left.angle_deg, servos_live[0] ? wing_names[wing_right.state] : "limp",
-           servos_live[1] ? wing_names[wing_left.state] : "limp", battery_volts(), sensors.body_angle * RAD_TO_DEG,
+           servos_live[1] ? wing_names[wing_left.state] : "limp", vbat_json, sensors.body_angle * RAD_TO_DEG,
            sensors.body_cal, sensors.body_gauss, sensors.body_saturated, sensors_body_cal_running(), low_battery, sensors.gyro_ok, sensors.rear_ok, motor.left_ok, motor.right_ok, sensors.adc_ok,
            sensors.oled_ok, sensors.body_ok, (unsigned long)motor.worst_tick_us, (unsigned long)motor.overruns,
-           eyes_mood_names[current_mood]);
+           eyes_mood_names[current_mood], remote_rate * RAD_TO_DEG, sensors.solar_on, BODY_COMPASS, VBAT_SENSE,
+           tiredness, tired, REMOTE_ENABLE, nina_eyes ? "nina" : "xinrong");
+}
+
+static const char *read_reset_reason(void) {
+    uint32_t r = powman_hw->chip_reset;
+    if (r & POWMAN_CHIP_RESET_HAD_BOR_BITS) return "brown-out"; // supply dipped under ~2.6 V: servos or radio pulling it down?
+    if (r & POWMAN_CHIP_RESET_HAD_RUN_LOW_BITS) return "run pin";
+    if (r & POWMAN_CHIP_RESET_HAD_GLITCH_DETECT_BITS) return "glitch";
+    if (r & POWMAN_CHIP_RESET_HAD_RESCUE_BITS) return "rescue";
+    if (r & (POWMAN_CHIP_RESET_HAD_WATCHDOG_RESET_PSM_BITS | POWMAN_CHIP_RESET_HAD_WATCHDOG_RESET_SWCORE_BITS |
+             POWMAN_CHIP_RESET_HAD_WATCHDOG_RESET_POWMAN_BITS | POWMAN_CHIP_RESET_HAD_WATCHDOG_RESET_POWMAN_ASYNC_BITS))
+        return "watchdog"; // also a Wi-Fi update or a reboot command
+    if (r & (POWMAN_CHIP_RESET_HAD_DP_RESET_REQ_BITS | POWMAN_CHIP_RESET_HAD_HZD_SYS_RESET_REQ_BITS)) return "debugger";
+    if (r & POWMAN_CHIP_RESET_HAD_POR_BITS) return "power-on";
+    return "other";
+}
+
+// Once a second with telemetry on: "HEALTH {...}", everything the ground station's Health page judges each part by
+static void health_line(uint32_t ms) {
+    printf("HEALTH {\"up\":%lu,\"reset\":\"%s\",\"i2c_hz\":[%lu,%lu],\"i2c_clear\":[%d,%d],"
+           "\"gyro\":{\"ok\":%d,\"raw\":%d,\"same\":%lu,\"err\":%lu,\"reinit\":%lu,\"bias\":%.3f},"
+           "\"rear\":{\"ok\":%d,\"raw\":%u,\"err\":%lu},\"front_err\":[%lu,%lu],"
+           "\"enc\":{\"jit\":%d,\"raw\":%u,\"err\":%lu,\"status\":%u,\"agc\":%u,\"mag\":%u,\"pp\":%d,\"pp_want\":%d},"
+           "\"drv\":{\"nft\":%d,\"en\":%d,\"fault_rpm\":%.0f},\"core1\":{\"ticks\":%lu,\"worst\":%lu,\"late\":%lu},"
+           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"touch\":%d,\"pats\":%lu,"
+           "\"wifi\":{\"mode\":\"%s\",\"rssi\":%d,\"client\":%d,\"dropped\":%lu},\"ble\":%d,\"ota\":%d}\n",
+           (unsigned long)(ms / 1000), reset_reason, (unsigned long)i2c0_baud, (unsigned long)motor.i2c1_baud,
+           sensors.i2c0_clear, motor.i2c1_clear, sensors.gyro_ok, sensors.gyro_raw, (unsigned long)sensors.gyro_same,
+           (unsigned long)sensors.gyro_errors, (unsigned long)sensors.gyro_reinits, sensors.gyro_bias * RAD_TO_DEG, sensors.rear_ok, sensors.rear_raw,
+           (unsigned long)sensors.rear_errors, (unsigned long)motor.light_errors[0], (unsigned long)motor.light_errors[1],
+           motor.enc_jitter, motor.enc_raw, (unsigned long)motor.enc_errors, motor.enc_status, motor.enc_agc, motor.enc_magnitude,
+           motor.pole_pairs_seen, POLE_PAIRS, gpio_get(PIN_NFT), gpio_get_out_level(PIN_EN),
+           motor.fault_speed * RAD_TO_RPM, (unsigned long)motor.ticks, (unsigned long)motor.worst_tick_us,
+           (unsigned long)motor.overruns, servos_live[0], servos_live[1], sensors.wing_right_clipped,
+           sensors.wing_left_clipped, sensors.oled_ok, gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
+           link_rssi(), link_client(), link_dropped(), ble_connected(), ota_busy());
 }
 
 int main(void) {
     stdio_init_all();
+    reset_reason = read_reset_reason();
     gpio_init(PIN_LED);
     gpio_set_dir(PIN_LED, GPIO_OUT);
     gpio_init(PIN_BUZZER);
@@ -659,7 +770,7 @@ int main(void) {
     servos_init(); // after the motor, so its own PWM slices are already set up
     link_init();   // Wi-Fi: joins or makes the network in the background
     ota_init(ota_allowed, ota_stop); // firmware updates over Wi-Fi, port OTA_TCP_PORT
-    remote_link_init(); // [combined] X15 remote on UDP 5000
+    remote_link_init(REMOTE_ENABLE); // [combined] X15 remote on UDP 5000, only with REMOTE_ENABLE 1
     face_init();        // [combined] Xinrong's face, touch sensor on GP9
 
     wing_cfg_t wcfg = {
@@ -747,6 +858,11 @@ int main(void) {
         if (tele_period_ms && ms - last_tele >= (uint32_t)tele_period_ms) {
             last_tele = ms;
             tele_line(ms);
+            static uint32_t last_health;
+            if (ms - last_health >= 1000) {
+                last_health = ms;
+                health_line(ms);
+            }
         }
 
         tick++;

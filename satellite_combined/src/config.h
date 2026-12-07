@@ -47,6 +47,11 @@
 #define TELEMETRY_HZ 10              // `tele on` default; `tele on 20` for faster
 
 // --- I2C addresses ---------------------------------------------------------------------------------
+// Bus speeds. 400 kHz is the top for everything on them (MPU-6050, BH1750, SSD1306, QMC5883L; the
+// AS5600 could do 1 MHz). Each breakout's own pull-ups make this work; drop to 100000 if reads fail with
+// long wires or a board without pull-ups (the Pico's internal ones, ~50k, are too weak for 400 kHz).
+#define I2C0_HZ 400000
+#define I2C1_HZ 400000
 #define ADDR_MPU 0x68
 #define ADDR_BH_REAR 0x23
 #define ADDR_OLED 0x3C
@@ -105,6 +110,10 @@
 #define TIRED_OFF 40.0f       // normal face again once rested down to here
 // [combined] Remote turning: after the stick is let go (or the remote is lost) the motor turns off once the
 // wheel is under REMOTE_STOP_RPM and the body still for REMOTE_SETTLE_MS, or after REMOTE_IDLE_STOP_MS regardless
+// [combined] REMOTE_ENABLE 0: Ashee's X15 remote is off for now (no UDP 5000/5001, its commands ignored). Turning
+// comes from the ground station's Controller page instead (`turn <deg/s>`). Set 1 to bring the remote back.
+#define REMOTE_ENABLE 0
+#define TURN_HOLD_MS 1500 // `turn` not repeated for this long (page closed, link lost): the body holds still
 #define REMOTE_STOP_RPM 150.0f
 #define REMOTE_SETTLE_MS 2000
 #define REMOTE_IDLE_STOP_MS 30000

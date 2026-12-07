@@ -43,11 +43,17 @@ typedef struct {
     volatile int pole_pairs_seen; // what alignment measured
     volatile int direction;
     volatile uint32_t ticks;
-    volatile uint8_t enc_status, enc_agc; // AS5600 STATUS and AGC at the last setup
+    volatile uint8_t enc_status, enc_agc; // AS5600 STATUS and AGC, read again once a second
     volatile uint16_t enc_magnitude;
     volatile uint32_t fault_tick;  // motor loop tick when the last fault tripped
     volatile float fault_speed;    // wheel speed then, rad/s
     volatile uint32_t worst_tick_us;
+    volatile uint16_t enc_raw;     // last AS5600 raw angle, 0-4095
+    volatile int16_t enc_jitter;   // counts the angle wandered over the last second with the wheel still; -1 turning
+    volatile uint32_t enc_errors;  // failed encoder reads since power-on
+    volatile uint32_t light_errors[2]; // failed front light reads since power-on: left, right
+    uint32_t i2c1_baud; // I2C1 speed the SDK set
+    bool i2c1_clear;    // SDA and SCL both high at start-up
     volatile uint32_t overruns;
 } motor_shared_t;
 

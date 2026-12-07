@@ -16,4 +16,7 @@ void link_init(void); // starts the radio; returns at once, joining carries on i
 void link_poll(void); // call every main loop tick: runs the network and sends what was printed
 bool link_up(void);   // has an address
 bool link_client(void); // a ground station is connected
+int link_rssi(void);    // Wi-Fi signal in dBm when joined to a network, 0 when unknown or making its own
+const char *link_mode(void); // "off", "joining", "station", "access point"...
+unsigned long link_dropped(void); // bytes thrown away because the link was full
 void link_print_status(void);

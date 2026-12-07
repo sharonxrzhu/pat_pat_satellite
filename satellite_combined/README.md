@@ -24,6 +24,30 @@ code review. Not run on hardware yet.
   `wings on` refuses. Type `solar on` to read them until the next reset, or set `SOLAR_SENSE 1`.
 - **Bottom compass (GY-271) off:** `BODY_COMPASS 0`. The firmware never talks to it. Set 1 to bring it back.
 
+- **X15 remote off for now:** `REMOTE_ENABLE 0`. Nothing listens on UDP 5000. The body is turned from the
+  ground station's **Controller** page instead, with `turn <deg/s>` (+ anticlockwise from above, up to about 34)
+  and `turn off`. `turn` must be repeated within 1.5 s (`TURN_HOLD_MS`); when it stops coming the body holds still,
+  the wheel unloads and the motor goes off. `turn 0` holds the body still with the motor on. Set
+  `REMOTE_ENABLE 1` to give turning back to the remote (`turn` is then refused).
+- **No battery divider:** `VBAT_SENSE 0`. GP26 is left unused, telemetry sends `"vbat": null`, `adc.battery`
+  reports SKIP, and the driver check says nFT also reads high with the pack unplugged. Watch the DROK display.
+
+**Ground station:** [`../ground`](../ground/README.md), with three pages: Dashboard, Controller and Health. The
+Health page judges every part once a second from a new `HEALTH` telemetry line and turns red with the reason.
+
+**Diagnostics added for the Health page:**
+
+- I2C speeds moved to `I2C0_HZ` / `I2C1_HZ` in `config.h`. Both stay 400 kHz, the top speed of the MPU-6050,
+  BH1750 and SSD1306 (the AS5600 could do 1 MHz). `status` prints the speed the SDK really set.
+- At start-up each bus is checked for a chip holding SDA low (after a reset mid-read, such as a Wi-Fi update) and
+  clocked free.
+- The gyro counts frozen readings and failed reads, and is set up again after a second of either (it restarts
+  asleep after a supply dip).
+- The AS5600's STATUS, AGC and magnitude are read again once a second, spread over three motor ticks, and the
+  angle's jitter with the wheel still is measured. The self-test's AGC is now out of 128 (3.3 V), not 255.
+- Read errors are counted for the rear and front light sensors and the encoder; the last restart cause (brown-out,
+  watchdog, power-on) is read from the RP2350's POWMAN.
+
 **Flashing over Wi-Fi.** Once over USB: `./flash_usb_first.sh` (gives the flash two slots, A and B). After that,
 with the wheel stopped: `./build.sh && python3 ../tools/flash_wifi.py --stop`. The new build goes into the spare
 slot and boots on trial; if it doesn't get its radio up within the boot ROM's 16 s window, the old firmware comes
@@ -59,7 +83,7 @@ Nothing on Nina's perfboard moves. One thing is added:
 
 Xinrong's two arm servos are **not** used. Her gestures play on Nina's two wing servos instead: a pat makes both wings flap up, and turns and dances bank the wings.
 
-## The remote
+## The remote (off in this build: `REMOTE_ENABLE 0`)
 
 The remote joins Nina's network **PatPat-Sat** (password `patpatsat`, 192.168.4.1). The access point now runs on channel 1, set by `WIFI_AP_CHANNEL` in `src/config.h`.
 
@@ -101,7 +125,7 @@ Every change is marked `[combined]`:
 
 - **`src/main.c`:**
   - includes
-  - a `MODE_REMOTE` run mode that drives the wheel from `ours/drive.c`
+  - a `MODE_TURN` run mode (was `MODE_REMOTE`) that drives the wheel from `ours/drive.c`, from the `turn` command or the remote
   - `remote_step()`, which maps the remote's commands onto her own `start_pointing()` and `stop()`
   - the wing-gesture override in `wings_step()`
   - Xinrong's face copied into her OLED frame

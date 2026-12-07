@@ -23,9 +23,13 @@ typedef struct {
     uint8_t  light_pct;          // 0..100
     uint8_t  energy;             // 0..100 (battery)
     int16_t  measured_rate_cdps; // gyro, + = clockwise
+    // While the remote is off (remote_link_init(false)) the face follows these instead of the remote's state
+    rl_mode_t face_mode;         // what the satellite is doing, in the remote's terms
+    int16_t  face_rate_cdps;     // body rate asked for, + = clockwise
+    bool     station;            // a ground station is connected: the face is awake
 } rl_facts_t;
 
-void      remote_link_init(void);                 // after link_init()
+void      remote_link_init(bool enabled);         // after link_init(). false: no sockets, commands never arrive
 void      remote_link_tick(const rl_facts_t *f);  // every 10 ms, from Nina's loop
 rl_mode_t remote_link_mode(void);
 float     remote_link_rate(void);     // body rate the remote asks for, rad/s, + = ANTICLOCKWISE (Nina's sign)
