@@ -47,16 +47,16 @@ firmware passes its host tests and builds; the CAD passes a clash check and slic
 heights, so the 608s, the GY-271 carrier and the axle magnet all carry over.
 
 **Frame and skins.** The structure is a frame: the base, two side frames and the lift-off top, screwed together at the
-corners with M3 into captive nuts. Each side frame is the two 12.5 mm corner rails, three cross bars between them (the
-two drawer grooves, 10 mm deep, and a 26 mm servo bar at the top), an X brace of 6 x 10.5 mm bars in each open bay, and
-12 mm gussets where the bars meet the rails. The braces make each side a truss, so it holds its shape against a knock
-or a twist on its own, with the skins off. The whole outer face of a frame is one flat plane, so it prints flat with
-nothing bridging.
+corners with M3 into captive nuts. Each side frame is a 10.5 mm deep frame over the whole side, solid except for two
+windows with 12 mm rounded corners (like a real 1U side frame): 16.5 mm of material along the front and back edges,
+the two drawer grooves and a 26 mm servo bar between the windows, and full-depth material in every corner. The front
+rails stay whole (12.5 mm) and stand 1.5 mm proud of the front panel. Its outer face is one plane, so each frame
+prints flat with nothing bridging.
 
 The side, front and bottom panels are skins that screw onto the frame with M2 countersunk self-tappers. They carry no
 load, so any of them comes off without loosening the frame. Each side skin covers the whole side, flush with the base
 and the deck, with a shallow line where a 1U's rail edges would be. Every skin screw has at least 1.5 mm of solid
-plastic all round its thread (checked in the CAD); the front panel's go into the front rails plus a boss behind each.
+plastic all round its thread (checked in the CAD); the front panel's go into bosses on the front rails' inner faces.
 
 **Parts** (15 printed designs, 16 prints):
 
@@ -106,7 +106,7 @@ plastic all round its thread (checked in the CAD); the front panel's go into the
 
 **Rear sun sensor.** On the top drawer's rear plate, on two bosses at its own holes, on I2C0 at 0x23.
 
-**Body mass and inertia** (CAD estimate): about 1131 g turning, J = 5.76e-3 kg m² about the axle. v1's simulator used
+**Body mass and inertia** (CAD estimate): about 1096 g turning, J = 5.59e-3 kg m² about the axle. v1's simulator used
 1.24e-3. The wheel is 1.71e-4, so the body is about 31 times the wheel and turns slowly. `config.h` still has the earlier 5.40e-3 (see
 open issue 17); replace it with the `id inertia` measurement.
 
@@ -166,14 +166,14 @@ The 6 plates in `cad/v2/print/pat-pat-v2.3mf`, sliced headless in Bambu Studio:
 | Plate | Colour | Parts | Time | PLA |
 |---|---|---|---|---|
 | 1 | grey | base ring | 2.0 h | 66 g |
-| 2 | grey | both side frames | 4.9 h | 156 g |
+| 2 | grey | both side frames | 3.7 h | 123 g |
 | 3 | grey | lift-off top | 3.9 h | 115 g |
 | 4 | grey | both drawers | 3.4 h | 127 g |
-| 5 | white | front panel, 2 wings, axle (5 mm brim) | 2.7 h | 84 g |
+| 5 | white | front panel, 2 wings, axle (5 mm brim) | 2.7 h | 82 g |
 | 6 | black | eye mask (0.12 mm, ironed), stand, AS5600 carrier | 1.7 h | 50 g |
 | 7 | grey | both side skins | 2.0 h | 76 g |
 | 8 | grey | bottom skin | 1.0 h | 40 g |
-|   |   | **total** | **21.5 h** | **715 g** |
+|   |   | **total** | **20.3 h** | **679 g** |
 
 Changes against stringing, all already set in the file:
 
@@ -204,7 +204,7 @@ Print with supports **off**.
 | Servos | 4 x M2 x 8 | printed pilots in the servo bars |
 | Side skins | 16 x M2 x 6 countersunk self-tapping, 8 a side | pilots in the rails and bars |
 | Bottom skin | 4 x M2 x 6 countersunk self-tapping | pilots in the base's arms |
-| Front panel | 4 x M2 x 8 countersunk self-tapping | pilots in the front rails |
+| Front panel | 4 x M2 x 8 countersunk self-tapping | bosses on the front rails' inner faces |
 | Motor | 4 x M2 x 5 up through the hub (heads in counterbores in the recess) | motor |
 | AS5600s | 4 + 2 x M2 x 6 self-tapping: the top board onto its carrier's posts, the bottom one as v1 | printed pilots |
 | AS5600 carrier | 2 x M3 x 10 socket head, up through its ears (tip ends flush with the deck top, 10 mm under the wheel) | captive nuts slid into the deck from the recess |
@@ -275,8 +275,8 @@ self-tappers (skins and front panel).
     real battery.
 17. **The "motor R 10 ohm" test is on a knife edge.** That case (four times the motor's resistance) only just settles in
     40 s. Raising the firmware's `BODY_INERTIA` from 5.40e-3 to the frame's CAD value tips it into a slow limit cycle
-    (both 5.48e-3 and 5.76e-3 fail it). With `config.h` at 5.40e-3 and the test model
-    at the CAD's 5.76e-3 it passes, so the controller copes with a heavier body than it thinks it has, but not with
+    (5.48e-3 and 5.76e-3 both failed it while the frame changed). With `config.h` at 5.40e-3 and the test model
+    at the CAD's 5.59e-3 it passes, so the controller copes with a heavier body than it thinks it has, but not with
     being told the true value. The real
     motor is nowhere near 10 Ω, but this shows the pointing loop has little margin when the motor runs out of voltage.
     Measure J with `id inertia` before trusting either number.
@@ -312,8 +312,9 @@ self-tappers (skins and front panel).
 - **I decided, after you left the rest to me**:
   - the lift-off top held by 4 corner screws
   - drawers that slide out the back
-  - the frame-and-skins layout (you asked for a robust frame with screw-on panels): rails, cross bars and gussets, 2 mm
-    skins on M2 countersunk self-tappers
+  - the frame-and-skins layout (you asked for a robust frame with screw-on panels): rails, drawer grooves and servo bar, 2 mm
+    skins on M2 countersunk self-tappers; side frames as pocketed plates with rounded window corners (your reference
+    picture), no braces
   - the 2 x 2 cell grid wired 2S2P, and the sensor strip at the wing tip, at ±20° and 15° outward
   - the bus layout
   - the print settings

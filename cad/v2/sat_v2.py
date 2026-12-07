@@ -52,7 +52,9 @@ M3, M3_HEAD, M3_CSK = 1.7, 3.3, 3.2    # clearance radius, socket head counterbo
 NUT_W, NUT_T, NUT_MOUTH = 6.0, 3.0, 0.6
 M2_PILOT, M2_CLEAR = 0.8, 1.15
 FIT_SLIDE = 0.5               # drawers, each side
-FIT_PANEL = 0.3               # front panel in its rebates
+FIT_PANEL = 0.3               # front panel between the rails
+WIN_IN = COL_IN - 4.0         # side frame windows stop 16.5 mm in from each edge
+WIN_R = 12.0                  # and have big rounded corners, as on a real 1U side frame
 # Frame and skins (Nina, 2026-12-07): the structure is a frame (base, corner rails, cross bars, lift-off top); the side,
 # front and bottom panels are skins that screw onto it and carry no load
 SKIN_T = 2.0                  # side and bottom skins
@@ -60,7 +62,7 @@ FRAME_OUT = E - SKIN_T        # 73: the side frames' whole outer face (rails, ba
                               # the frame prints flat on it with nothing bridging
 RAIL_LINE = E - 6.0           # a shallow line on each side skin where a 1U rail edge would be (clear of the screw heads)
 SKIN_SCREWS = [(100.0, 65.0), (140.0, 65.0), (71.5, 40.0), (172.0, 40.0)]   # (y, |z|): rails x2, bottom and top bar
-PANEL_SCREWS = [(100.0, 63.5), (150.0, 63.5)]                               # (y, |x|): front panel into the front rails and a boss
+PANEL_SCREWS = [(100.0, 59.5), (150.0, 59.5)]                               # (y, |x|): front panel into bosses on the front rails
 BOT_HOLE_R = 38.0             # bottom skin clears the bearing cartridge and its gussets
 BOT_SCREWS = [(50.0, 0.0), (-50.0, 0.0), (12.0, 50.0), (-12.0, -50.0)]     # (x, z): on the base's arms, clear of the wire groove
 
@@ -80,7 +82,7 @@ POWER_TAB_Y, TOP_TAB_Y = 95.0, 152.0
 
 # front panel
 PANEL_Z0, PANEL_Z1 = E - REC - 3.5, E - REC      # z 70-73.5
-PANEL_X = 66.5                                    # 4 mm onto each front rail, in a rebate open to the front
+PANEL_X = COL_IN - 0.2                            # between the front rails, which stay whole and stand 1.5 mm proud of it
 PANEL_TOP = SIDE_TOP - 0.3                        # stops just under the deck
 
 # wheel stack (v1 heights + 34): motor seat 189, flywheel 187-201, AS5600 PCB top 183.2
@@ -260,9 +262,9 @@ def groove(floor_y):
 
 
 def side_right():
-    """Right side frame: the two corner rails and three cross bars between them (the power drawer's groove, the top
-    drawer's groove, and the servo bar at the top), an X brace in each open bay, and 12 mm gussets where the bars meet
-    the rails. It carries the load; the side skin only covers it. Its whole outer face is one plane (x 73), so it prints
+    """Right side frame: a 10.5 mm deep frame over the whole side, solid except for two windows with 12 mm rounded
+    corners, 16.5 mm in from the front and back edges, between the power drawer's groove, the top drawer's groove and the
+    servo bar. The corner rails, front ones whole, stand out of it. It carries the load; the side skin only covers it. Its whole outer face is one plane (x 73), so it prints
     flat on that face with nothing bridging; the nut slots open upward or as a 3 mm bridge, no supports.
 
     Screws into it: 2 from the base (M3 x 25, nuts at y 84), 2 from the top module (M3 x 20, nuts at y 169), one drawer
@@ -273,21 +275,15 @@ def side_right():
     for y0, y1 in bars:
         w += box(COL_IN, FRAME_OUT, y0, y1, -COL_IN - 0.01, COL_IN + 0.01)
     w += groove(POWER_FLOOR) + groove(TOP_FLOOR)
-    g, bw = 12.0, 6.0                                                       # gusset legs, brace width
-    xm, dx = (COL_IN + FRAME_OUT) / 2, FRAME_OUT - COL_IN
+    # the rest of the side is solid frame round two windows with big rounded corners (no braces, no gussets: the corners
+    # are full-depth material)
+    w += box(COL_IN, FRAME_OUT, BASE_TOP, SIDE_TOP, -COL_IN - 0.01, COL_IN + 0.01)
     for (ya, yb) in ((bars[0][1], bars[1][0]), (bars[1][1], bars[2][0])):
-        bay = box(COL_IN, FRAME_OUT, ya, yb, -COL_IN, COL_IN)
-        for y in (ya, yb):
-            for sz in signs():
-                w += (Pos(xm, y, sz * COL_IN) * Rot(45, 0, 0) * Box(dx, g * 1.414, g * 1.414)) & bay
-        h, L = yb - ya, 2 * COL_IN
-        ang = math.degrees(math.atan2(h, L))
-        for sgn in (1, -1):                                                 # X brace corner to corner
-            w += (Pos(xm, (ya + yb) / 2, 0) * Rot(sgn * -ang, 0, 0) * Box(dx, bw, math.hypot(h, L) + 20)) & bay
-    # front panel rebate in the front rail, open to the front, with a boss inside the rail at each panel screw
-    w -= box(COL_IN - 0.01, PANEL_X + FIT_PANEL, BASE_TOP - 0.01, SIDE_TOP + 0.01, PANEL_Z0 - FIT_PANEL, E + 1)
+        win = box(COL_IN - 1, FRAME_OUT + 1, ya, yb, -WIN_IN, WIN_IN)
+        w -= fillet(win.edges().filter_by(Axis.X), WIN_R)
+    # front panel: a boss on each front rail's inner face at each panel screw
     for y, x in PANEL_SCREWS:
-        w += box(x - 4.5, COL_IN + 0.01, y - 5.0, y + 5.0, COL_IN, PANEL_Z0 - FIT_PANEL)
+        w += box(x - 3.5, COL_IN + 0.01, y - 5.0, y + 5.0, COL_IN - 2.5, PANEL_Z0 - 0.05)
         w -= rod((x, y, PANEL_Z0 + 0.01), (x, y, PANEL_Z0 - 6.5), M2_PILOT)
     # corner screws: from below and from above. The lower nuts slide in from the rail's inner (z) face, through the
     # gusset; the upper ones, inside the servo bar, from the rail's inner (x) face
@@ -428,8 +424,8 @@ def eye_box(ex, a0, a1, c0, c1, z0, z1):
 
 
 def front_panel():
-    """Front face, a skin like the sides: it sits in rebates open to the front of the two front rails, under the deck, on
-    4 x M2 x 8 countersunk self-tapping screws. Two OLEDs, one per eye, stood
+    """Front face, a skin like the sides: it sits between the two front rails, 1.5 mm behind their faces, under the deck,
+    on 4 x M2 x 8 countersunk self-tapping screws into bosses on the rails. Two OLEDs, one per eye, stood
     portrait (headers in), each drops into its own rim on the back (glass in a pocket, lit area through a window, a dot of hot glue on the rim); the
     toggle switch on top is the pet's antenna (its nut clamps the panel); Xinrong's TTP223 touch pad sits in a pocket 1.2 mm
     under the tummy ring. Print face down (the eye-mask pocket is a 37 mm bridge, fine on the P1P)."""
