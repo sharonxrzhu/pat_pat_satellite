@@ -31,16 +31,13 @@
 #define VOLT_MAX   4.0f    // gimbal motors are high resistance, a few volts is plenty
 
 static uint16_t top;
-// v2 wing light sensors, four software buses: right inner GP18/19, right outer GP22/GP7, left inner GP16/17,
-// left outer GP20/21; each with an upper (0x23) and a lower (0x5C) BH1750
-static swi2c_t wing_bus[4];
-static const char *const wing_bus_name[4] = {"right inner (GP18 SDA / GP19 SCL)", "right outer (GP22 SDA / GP7 SCL)",
-                                             "left inner (GP16 SDA / GP17 SCL)", "left outer (GP20 SDA / GP21 SCL)"};
+// v2 wing light sensors, one software bus per wing: right GP18/19, left GP16/17; each with an upper (0x23) and a
+// lower (0x5C) BH1750
+static swi2c_t wing_bus[2];
+static const char *const wing_bus_name[2] = {"right (GP18 SDA / GP19 SCL)", "left (GP16 SDA / GP17 SCL)"};
 static void wing_buses_init(void) {
-    swi2c_init(&wing_bus[0], PIN_WING_RIGHT_INNER_SDA, PIN_WING_RIGHT_INNER_SCL, WING_I2C_HZ);
-    swi2c_init(&wing_bus[1], PIN_WING_RIGHT_OUTER_SDA, PIN_WING_RIGHT_OUTER_SCL, WING_I2C_HZ);
-    swi2c_init(&wing_bus[2], PIN_WING_LEFT_INNER_SDA, PIN_WING_LEFT_INNER_SCL, WING_I2C_HZ);
-    swi2c_init(&wing_bus[3], PIN_WING_LEFT_OUTER_SDA, PIN_WING_LEFT_OUTER_SCL, WING_I2C_HZ);
+    swi2c_init(&wing_bus[0], PIN_WING_RIGHT_SDA, PIN_WING_RIGHT_SCL, WING_I2C_HZ);
+    swi2c_init(&wing_bus[1], PIN_WING_LEFT_SDA, PIN_WING_LEFT_SCL, WING_I2C_HZ);
 }
 static bool spinning, holding;
 static float elec_hz = 3.0f;   // electrical Hz; mechanical = elec / 7 pole pairs
@@ -106,7 +103,7 @@ static void scan(void) {
     printf("expected I2C0: 0x68 MPU, 0x23 rear light, 0x3C left eye OLED, 0x3D right eye OLED, bottom compass at 0x0D, "
            "0x1E or 0x2C\n");
     printf("expected I2C1: 0x36 wheel encoder only (v2)\n");
-    for (int w = 0; w < 4; w++) {
+    for (int w = 0; w < 2; w++) {
         printf("wing bus %s:", wing_bus_name[w]);
         for (uint8_t a = 0x08; a < 0x78; a++)
             if (swi2c_write(&wing_bus[w], a, 0, 0)) printf("  0x%02X%s", a, a == 0x23 ? " upper BH1750" : a == 0x5C ? " lower BH1750" : " ?");
@@ -329,7 +326,7 @@ static void hw_diag(void) {
     printf("  write 0x3C timeout-ver %d, blocking %d; read 0x23 %d  (2 = ok, -1 = no ack, -2 = timeout)\n", r1, r2, r3);
 }
 
-// Light test, v2: the rear BH1750 on I2C0 at 0x23, and two on each of the four wing buses: upper at 0x23, lower at
+// Light test, v2: the rear BH1750 on I2C0 at 0x23, and two on each wing's bus: upper at 0x23, lower at
 // 0x5C (its ADDR pin tied to 3V3).
 static bool light_stream = false;
 static int light_read(i2c_inst_t *bus, uint8_t addr) {
@@ -347,11 +344,11 @@ static int wing_light_read(int w, uint8_t addr) {
     return (int)(((b[0] << 8) | b[1]) / 1.2f);
 }
 static void light_line(void) {
-    const char *names[9] = {"rear", "R UI", "R DI", "R UO", "R DO", "L UI", "L DI", "L UO", "L DO"};
-    int lux[9] = {light_read(i2c0, 0x23)};
-    for (int k = 0; k < 8; k++) lux[k + 1] = wing_light_read(k / 2, (k & 1) ? 0x5C : 0x23);
+    const char *names[5] = {"rear", "R upper", "R lower", "L upper", "L lower"};
+    int lux[5] = {light_read(i2c0, 0x23)};
+    for (int k = 0; k < 4; k++) lux[k + 1] = wing_light_read(k / 2, (k & 1) ? 0x5C : 0x23);
     printf("LIGHT:");
-    for (int k = 0; k < 9; k++) {
+    for (int k = 0; k < 5; k++) {
         if (lux[k] < 0) printf("  %s NOT ANSWERING", names[k]);
         else printf("  %s %5d lux", names[k], lux[k]);
     }

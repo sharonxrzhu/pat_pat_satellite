@@ -28,7 +28,7 @@ typedef struct {
     float gyro_bias; // rad/s
     float lux_rear;
     float vbat;
-    // Solar wings, from the Pico ADC: volts across each 47 ohm load, the power that makes, and the ADC's full scale
+    // Solar wings, from the Pico ADC: volts across each 22 ohm load, the power that makes, and the ADC's full scale
     bool solar_on; // wing voltages being read (SOLAR_SENSE, `solar on|off`); off: both 0
     float wing_right_mv, wing_left_mv;
     float wing_right_uw, wing_left_uw;

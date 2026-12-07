@@ -12,8 +12,8 @@ satellite_combined/test/run.sh as satellite_combined/build-test/libeyes.dylib. X
 pretend satellite always shows Nina's eyes.
 
 It behaves like the v2 build: a 3S pack read through the divider (VBAT_SENSE 1, about 11.6 V), the solar reading on
-(SOLAR_SENSE 1), the bottom compass on (BODY_COMPASS 1), the eight wing light sensors (a 4-quadrant strip per wing tip)
-with each wing's tilt and the sun estimate's view, two eye screens (EYES lines carry both), the virtual battery the wings charge, `cal` / `id` with made-up results, the X15
+(SOLAR_SENSE 1), the bottom compass on (BODY_COMPASS 1), the four wing light sensors (two per wing tip,
+upper and lower) with each wing's tilt and the sun estimate's view, the 2S2P wing cells on 22 ohm, two eye screens (EYES lines carry both), the virtual battery the wings charge, `cal` / `id` with made-up results, the X15
 remote off, and `turn <deg/s>` from the Controller page (dropped after 1.5 s unless repeated, then the motor turns off
 once the wheel has unloaded). The light is 15 deg above the wings' plane; `wings on` makes them aim at it.
 """
@@ -61,21 +61,18 @@ TESTS = [
     ("i2c", "i2c0.3c", "PASS", "left eye OLED answers at 0x3C"),
     ("i2c", "i2c0.3d", "PASS", "right eye OLED (address moved to 0x3D) answers at 0x3D"),
     ("i2c", "i2c0.compass", "PASS", "bottom compass (J18/J19) answers: QMC5883L at 0x0D"),
-    ("i2c", "i2c.wing_right_inner", "PASS", "right inner GP18 SDA / GP19 SCL: both BH1750s answer (0x23 upper, 0x5C lower)"),
-    ("i2c", "i2c.wing_right_outer", "PASS", "right outer GP22 SDA / GP7 SCL: both BH1750s answer (0x23 upper, 0x5C lower)"),
-    ("i2c", "i2c.wing_left_inner", "PASS", "left inner GP16 SDA / GP17 SCL: both BH1750s answer (0x23 upper, 0x5C lower)"),
-    ("i2c", "i2c.wing_left_outer", "PASS", "left outer GP20 SDA / GP21 SCL: both BH1750s answer (0x23 upper, 0x5C lower)"),
+    ("i2c", "i2c.wing_right", "PASS", "right wing, GP18 SDA / GP19 SCL: both BH1750s answer (0x23 upper, 0x5C lower)"),
+    ("i2c", "i2c.wing_left", "PASS", "left wing, GP16 SDA / GP17 SCL: both BH1750s answer (0x23 upper, 0x5C lower)"),
     ("imu", "imu.id", "PASS", "WHO_AM_I 0x68, a real MPU-6050"),
     ("imu", "imu.int", "PASS", "INT on GP15 follows the gyro's data-ready"),
     ("imu", "imu.gyro", "PASS", "held still: drift 0.04 deg/s, noise 0.031 deg/s"),
     ("adc", "adc", "PASS", "Pico ADC: battery GP26, wings GP27 and GP28"),
     ("adc", "adc.battery", "PASS", "11.62 V (3 cells, 3.87 V each)"),
-    ("adc", "adc.wing_right", "PASS", "GP27 3.12 mV, 207 uW, range 0.256 V; shine a light on it and run again: should rise"),
-    ("adc", "adc.wing_left", "PASS", "GP28 2.98 mV, 189 uW, range 0.256 V; shine a light on it and run again: should rise"),
+    ("adc", "adc.wing_right", "PASS", "GP27 2.95 mV, 396 uW, range 0.256 V; shine a light on it and run again: should rise"),
+    ("adc", "adc.wing_left", "PASS", "GP28 2.84 mV, 367 uW, range 0.256 V; shine a light on it and run again: should rise"),
     ("light", "light.rear", "PASS", "212 lux"),
-    *[("light", f"light.{w}_{k}", "PASS", f"{n} {lux} lux (gain 1.000); cover it and run again: should drop")
-      for w in ("right", "left") for (k, n, lux) in (("ui", "upper inner", 352), ("di", "lower inner", 298),
-                                                     ("uo", "upper outer", 361), ("do", "lower outer", 305))],
+    *[("light", f"light.{w}_{k}", "PASS", f"{k} {lux} lux (gain 1.000); cover it and run again: should drop")
+      for w in ("right", "left") for (k, lux) in (("upper", 352), ("lower", 298))],
     ("enc", "enc.wheel", "PASS", "magnet good: agc 128 of 255, magnitude 1980"),
     ("enc", "enc.body", "PASS", "magnet good: 1.42 gauss, calibrated"),
     ("driver", "driver", "PASS", "nFT high: no fault reported (also reads high with the pack unplugged: check the DROK display)"),
@@ -98,8 +95,8 @@ MOVING = {
 # `cal` and `id`: the same check names calib.c prints, made-up numbers
 CAL_STILL = [("cal.gyro_bias", "PASS", "bias -1.270 deg/s, noise 0.031 deg/s, held still 2 s"),
              ("cal.compass", "PASS", "QMC5883L, 1.42 gauss, body at 12.3 deg, steady to 0.08 deg"),
-             ("cal.lights", "PASS", "wings R 352 298 361 305 L 340 296 350 301 lux (UI DI UO DO), rear 212; cells R 312 L 298 mV"),
-             ("cal.wing_gains", "PASS", "R 0.98 1.03 0.96 1.02 L 1.01 0.99 1.04 0.97 (UI DI UO DO), at 318 lux")]
+             ("cal.lights", "PASS", "wings R 352 298 L 340 296 lux (upper lower), rear 212; cells R 312 L 298 mV"),
+             ("cal.wing_gains", "PASS", "R 0.98 1.03 L 1.01 0.99 (upper lower), at 322 lux")]
 CAL_MOVE = [("cal.align", "PASS", "7 pole pairs, direction 1"),
             ("cal.gyro_sign", "PASS", "GYRO_SIGN -1 (was -1): gyro -48.7 deg raw, compass 52.4 deg"),
             ("cal.gyro_scale", "PASS", "GYRO_SCALE 1.0764 (was 1.0764)"),
@@ -111,16 +108,16 @@ ID_TESTS = {"inertia": [("id.inertia.up", "PASS", "J_body 5.24e-03 kg m^2 (drag 
                      ("id.drag.down", "PASS", "drag 3.95 mN m + 0.83 mN m per rad/s, from 46 deg/s, fit r2 0.96, 198 samples")]}
 VB_CAPACITY_J, VB_LOAD_W = 7.2, 0.002   # config.h VBATT_CAPACITY_J, VBATT_LOAD_W
 SUN_EL = 15.0                            # deg, the pretend light above the wings' plane
-HEAD_TILT, HEAD_CANT = 20.0, 15.0        # config.h: the wing strips' sensor normals
+HEAD_TILT, HEAD_CANT = 20.0, 15.0        # config.h: each wing's sensors tilted up/down about the hinge, canted outward
+SPAN_MM, BULB_MM = 167.2, 600.0          # the sensors' distance from the axle (CAD), and the pretend bulb's
+LOAD_OHMS = 22.0                         # config.h WING_LOAD_OHMS: each wing's 2S2P cells across it
 
 
-def strip_normal(wing, s, angle):
-    """pointing.c's sensor normal in the body frame (x nose, y left, z up): wing 0 right, 1 left; s = pair * 2 + lower"""
-    a, c, t = math.radians(HEAD_TILT), math.radians(HEAD_CANT), math.radians(angle)
-    up, out = (-1 if s & 1 else 1), (1 if s >> 1 else -1)
-    nf, ne, no = math.cos(c) * math.cos(a), up * math.cos(c) * math.sin(a), out * math.sin(c)
-    side = 1 if wing else -1
-    return (math.cos(t) * nf - math.sin(t) * ne, side * no, math.sin(t) * nf + math.cos(t) * ne)
+def sensor_normal(wing, s, angle):
+    """pointing.h's sensor normal in the body frame (x nose, y left, z up): wing 0 right, 1 left; s 0 upper, 1 lower"""
+    a, c, t = math.radians(HEAD_TILT) * (-1 if s else 1), math.radians(HEAD_CANT), math.radians(angle)
+    nf, ne, no = math.cos(c) * math.cos(a), math.cos(c) * math.sin(a), math.sin(c) * (1 if wing else -1)
+    return (math.cos(t) * nf - math.sin(t) * ne, no, math.sin(t) * nf + math.cos(t) * ne)
 
 
 class Sat:
@@ -217,25 +214,29 @@ class Sat:
         self.wheel += (self.target - self.wheel) * 0.15
         r = lambda a: a + random.uniform(-a * 0.03, a * 0.03)
         self.body_deg = (self.body_deg + self.gyro * 0.1) % 360
-        # the wing strips: four sensors a wing (UI DI UO DO), cosine response to a bulb SUN_EL up, plus room light.
-        # `fake break right` / `left` takes that wing's outer pair (one bus) away: it then aims on its inner pair alone
+        # the wing sensors: two a wing (upper, lower), canted outward, cosine response to a point bulb SUN_EL up and
+        # BULB_MM away seen from each wing tip, plus room light. The wing on the light's side reads more: the yaw.
+        # `fake break right` / `left` takes that wing's lower sensor away: it then tracks on power, the yaw carries on
         el, az = math.radians(SUN_EL), math.radians(sun)
         light = (math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el))
-        wlux, tilt, uw, yaw_ok = [], [], [], []
+        wlux, tilt, uw, tilt_ok = [], [], [], []
         for w in (0, 1):                                    # right then left; + sun = light on the left
             if self.wings_follow:
                 self.wings[w] += (SUN_EL - self.wings[w]) * 0.2
-            for k in range(4):
-                n = strip_normal(w, k, self.wings[w])
-                dead = k >> 1 and ("right", "left")[w] in self.broken
-                wlux.append(0 if dead else round(r(30 + 450 * max(0.0, sum(a * b for a, b in zip(n, light))))))
+            v = (light[0] * BULB_MM, light[1] * BULB_MM - (SPAN_MM if w else -SPAN_MM), light[2] * BULB_MM)
+            d = math.sqrt(sum(c * c for c in v))
+            u, near = [c / d for c in v], (BULB_MM / d) ** 2
+            broken = ("right", "left")[w] in self.broken
+            for k in range(2):
+                n = sensor_normal(w, k, self.wings[w])
+                wlux.append(0 if k and broken else round(r(30 + 450 * near * max(0.0, sum(a * b for a, b in zip(n, u))))))
             t = math.radians(self.wings[w])
             tilt.append(round(math.degrees(math.atan2(-math.sin(t) * light[0] + math.cos(t) * light[2],
                                                       math.cos(t) * light[0] + math.sin(t) * light[2])), 1))
-            yaw_ok.append(int(("right", "left")[w] not in self.broken))
+            tilt_ok.append(int(not broken))
             face = max(0.0, math.cos(t) * light[0] + math.sin(t) * light[2])
-            uw.append(round(r(10 + 400 * face), 1) if self.solar else 0)
-        view = 2 if abs(sun) < 95 else 1
+            uw.append(round(r(20 + 800 * face), 1) if self.solar else 0)   # 2S2P: twice v2's first two cells
+        view = 2 if abs(sun) < 90 else 1
         now = time.time()
         dt, self.last_tele = min(1.0, now - self.last_tele), now
         self.vb_in = sum(uw) * 1e-6
@@ -248,14 +249,14 @@ class Sat:
                 "sun": round(sun, 2), "gyro": round(math.radians(self.gyro) + random.gauss(0, 0.002), 4),
                 "wheel": round(self.wheel),
                 "cmd": round(self.target), "volts": 3.1 if self.mode != "idle" else 0,
-                "lux": [round(sum(wlux[4:]) / 4), round(sum(wlux[:4]) / 4), round(r(80))],
-                "wlux": wlux, "tilt": tilt, "tilt_ok": [1, 1], "yaw_ok": yaw_ok, "view": view,
-                "wing_uw": uw, "wing_mv": [round(math.sqrt(u * 47e-6) * 1e3, 2) for u in uw],
+                "lux": [round(sum(wlux[2:]) / 2), round(sum(wlux[:2]) / 2), round(r(80))],
+                "wlux": wlux, "tilt": tilt, "tilt_ok": tilt_ok, "yaw_ok": [1, 1], "view": view,
+                "wing_uw": uw, "wing_mv": [round(math.sqrt(u * 1e-6 * LOAD_OHMS) * 1e3, 2) for u in uw],
                 "wing_deg": [round(w, 1) for w in self.wings], "wing_state": [state, state], "vbat": 11.62,
                 "body": round(self.body_deg, 1), "body_cal": 1, "body_g": 1.42, "body_sat": 0,
                 "calbody": int(time.time() < self.calbody_until),
                 "low_battery": 0, "seen": {**{k: int(k not in self.broken) for k in ("gyro", "rear", "adc")},
-                                       "left": 1, "right": 1, "oled": int(not {"oled", "oled2"} & self.broken), "body": 1},
+                                       "left": int("left" not in self.broken), "right": int("right" not in self.broken), "oled": int(not {"oled", "oled2"} & self.broken), "body": 1},
                 "loop_us": 410, "late": 0, "mood": self.mood(),
                 "turn": round(self.turn_rate if self.mode == "turn" and time.time() - self.turn_at < 1.5 else 0, 1),
                 "solar": int(self.solar), "compass": 1, "vbat_sense": 1, "tired": round(self.tired),
@@ -274,7 +275,7 @@ class Sat:
         for k, part in (("gyro", "gyro"), ("rear", "rear"), ("left", "left"), ("right", "right"), ("enc", "enc")):
             if part in b or "i2c1" in b and k == "enc":
                 self.errs[k] += 100 if k in ("gyro", "rear") else 2500
-        wing_ok = [1, 1, int("right" not in b), int("right" not in b), 1, 1, int("left" not in b), int("left" not in b)]
+        wing_ok = [1, int("right" not in b), 1, int("left" not in b)]   # right upper, lower, left upper, lower
         if "enc" not in b and "i2c1" not in b:
             self.enc_raw = (self.enc_raw + int(self.wheel / 60 * 4096) + random.randint(-2, 2)) % 4096
         raw = round(self.gyro * 131 + random.gauss(0, 6))
@@ -284,12 +285,11 @@ class Sat:
                          "same": 400 if "frozen" in b else 0, "err": self.errs["gyro"], "reinit": 4 if "frozen" in b else 0,
                          "bias": -1.27},
                 "rear": {"ok": int("rear" not in b), "raw": 65535 if "saturate" in b else 96, "err": self.errs["rear"]},
-                "wing_light": {"ok": wing_ok, "seen": [1] * 8, "raw": [0 if not o else 400 for o in wing_ok],
-                               "err": [0, 0, self.errs["right"], self.errs["right"], 0, 0, self.errs["left"], self.errs["left"]],
-                               "reinit": [0, 0, self.errs["right"] // 25, self.errs["right"] // 25, 0, 0,
-                                          self.errs["left"] // 25, self.errs["left"] // 25],
-                               "gain": [0.98, 1.03, 0.96, 1.02, 1.01, 0.99, 1.04, 0.97] if self.cal_saved else [1.0] * 8,
-                               "bus_clear": [1, int("right" not in b), 1, int("left" not in b)]},
+                "wing_light": {"ok": wing_ok, "seen": [1] * 4, "raw": [0 if not o else 400 for o in wing_ok],
+                               "err": [0, self.errs["right"], 0, self.errs["left"]],
+                               "reinit": [0, self.errs["right"] // 25, 0, self.errs["left"] // 25],
+                               "gain": [0.98, 1.03, 1.01, 0.99] if self.cal_saved else [1.0] * 4,
+                               "bus_clear": [1, 1]},
                 "enc": {"jit": (-1 if self.mode != "idle" else 41 if "weak" in b else 3), "raw": self.enc_raw,
                         "err": self.errs["enc"],
                         "status": 0x28 if "magnet" in b else 0x30 if "weak" in b else 0 if "nomagnet" in b else 0x20,
@@ -458,8 +458,8 @@ class Sat:
             self.cal_saved = True
             return
         if arg not in ("", "still", "save"):
-            out("cal: `cal` (the wheel moves: battery on, body free), `cal still`, `cal gains` (paper over each wing's "
-                "strip: equalises its sensors), `cal show`, `cal save`, `cal forget`")
+            out("cal: `cal` (the wheel moves: battery on, body free), `cal still`, `cal gains` (paper over each wing "
+                "tip: equalises the four sensors), `cal show`, `cal save`, `cal forget`")
             return
         if self.mode != "idle":
             self.run_checks("cal", [("cal", "FAIL", "refused: `stop` first")], "CAL RESULTS", out)
@@ -494,10 +494,10 @@ class Sat:
                   [("id.signs", "WARN", "`cal` has not been run: using config.h's signs; a wrong sign spoils the answer")]) + ID_TESTS[arg]
         if arg == "inertia":
             self.j_body = 5.195e-3
-            extra = ["ID inertia: J_body 5.2e-03 kg m^2, config.h has 5.27e-03. Suggest: #define BODY_INERTIA 5.2e-3f"]
+            extra = ["ID inertia: J_body 5.2e-03 kg m^2, config.h has 5.40e-03. Suggest: #define BODY_INERTIA 5.2e-3f"]
         else:
             self.drag_nm = 4.0e-3
-            extra = ["ID drag: stand bearing 4.02 mN m constant + 0.81 mN m per rad/s, with J_body 5.27e-03 kg m^2 (config.h)."]
+            extra = ["ID drag: stand bearing 4.02 mN m constant + 0.81 mN m per rad/s, with J_body 5.40e-03 kg m^2 (config.h)."]
         self.mode = "id"
         self.run_checks(f"id_{arg}", picked, f"ID {arg.upper()} RESULTS", out, extra)
         self.mode = "idle"

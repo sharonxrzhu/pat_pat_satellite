@@ -50,9 +50,8 @@ static void wait_ms(uint32_t ms) {
     }
 }
 
-// The wing buses' pins, [wing][pair]: right inner, right outer; left inner, left outer
-static const char *const wing_pins[2][2] = {{"right inner GP18 SDA / GP19 SCL", "right outer GP22 SDA / GP7 SCL"},
-                                            {"left inner GP16 SDA / GP17 SCL", "left outer GP20 SDA / GP21 SCL"}};
+// The wing buses' pins, [wing]
+static const char *const wing_pins[2] = {"right wing, GP18 SDA / GP19 SCL", "left wing, GP16 SDA / GP17 SCL"};
 
 // --- I2C0, owned by this core ------------------------------------------------------------------------
 
@@ -76,19 +75,16 @@ static void test_i2c(void) {
         result("i2c0.compass", "PASS", "bottom compass (J18/J19) answers: %s at 0x%02X", sensors.body_chip, sensors.body_addr);
     else
         result("i2c0.compass", "FAIL", "bottom compass (GY-271, J18/J19) not answering at 0x0D, 0x1E or 0x2C: check its 4 wires and 3V3");
-    // v2: the four wing buses, each with its two sensors and nothing else
-    for (int w = 0; w < 2; w++)
-        for (int p = 0; p < 2; p++) {
-            char name[32];
-            snprintf(name, sizeof name, "i2c.wing_%s_%s", w ? "left" : "right", p ? "outer" : "inner");
-            const char *pins = wing_pins[w][p];
-            if (!winglight.bus_clear[w][p])
-                result(name, "WARN", "%s was held low at start-up: a sensor wired wrong, or slow pull-ups (add 4.7k)?", pins);
-            bool up = winglight_probe(w, p, ADDR_BH_WING_UPPER), down = winglight_probe(w, p, ADDR_BH_WING_LOWER);
-            if (up && down) result(name, "PASS", "%s: both BH1750s answer (0x23 upper, 0x5C lower)", pins);
-            else result(name, "FAIL", "%s: %s%s%s not answering (pointing carries on without it)", pins,
-                        up ? "" : "upper 0x23", !up && !down ? " and " : "", down ? "" : "lower 0x5C");
-        }
+    // v2: the two wing buses, each with its two sensors and nothing else
+    for (int w = 0; w < 2; w++) {
+        const char *name = w ? "i2c.wing_left" : "i2c.wing_right", *pins = wing_pins[w];
+        if (!winglight.bus_clear[w])
+            result(name, "WARN", "%s was held low at start-up: a sensor wired wrong, or slow pull-ups (add 4.7k)?", pins);
+        bool up = winglight_probe(w, ADDR_BH_WING_UPPER), down = winglight_probe(w, ADDR_BH_WING_LOWER);
+        if (up && down) result(name, "PASS", "%s: both BH1750s answer (0x23 upper, 0x5C lower)", pins);
+        else result(name, "FAIL", "%s: %s%s%s not answering (that wing then tracks on power)", pins,
+                    up ? "" : "upper 0x23", !up && !down ? " and " : "", down ? "" : "lower 0x5C");
+    }
     // Anything else on the bus is a surprise: a second board at the wrong address, or a short
     for (int a = 0x08; a < 0x78; a++) {
         bool known = sensors.body_addr && a == sensors.body_addr;
@@ -157,13 +153,13 @@ static void test_imu(void) {
            fabsf(mean) >= 1.0f ? " (moving, or run calgyro)" : sd >= 0.3f ? " (noisy: is something vibrating?)" : "");
 }
 
-// Two cells in series across 47 ohm stay near 2 V in full sun and far lower under a lamp. Over about 3 V the input is
+// Four cells in 2S2P across 22 ohm stay near 2 V in full sun and far lower under a lamp. Over about 3 V the input is
 // near the Pico ADC's 3.3 V top (the 10k guard limits the current): something other than the cells is on that pin.
 #define WING_SANE_MV 3000.0f
 
 static void judge_wing(const char *name, const char *pin, float mv, float uw, float range, bool clipped) {
     if (clipped || mv > WING_SANE_MV)
-        result(name, "WARN", "%s %.0f mV on the %.3f V range: too high for two cells on 47 ohm. Is the load in, or "
+        result(name, "WARN", "%s %.0f mV on the %.3f V range: too high for 2S2P cells on 22 ohm. Is the load in, or "
                "the wing touching 3V3?", pin, mv, range);
     else
         result(name, "PASS", "%s %.2f mV, %.0f uW, range %.3f V; shine a light on it and run again: should rise", pin,
@@ -193,25 +189,24 @@ static void test_light(void) {
     sensors_read_rear();
     if (sensors.rear_ok) result("light.rear", "PASS", "%.0f lux", sensors.lux_rear);
     else result("light.rear", "FAIL", "rear BH1750 (J6) not answering");
-    // v2: the eight wing sensors, two on each software bus. A few rounds of reads, then judge each
+    // v2: the four wing sensors, two on each wing's software bus. A few rounds of reads, then judge each
     for (int i = 0; i < 8; i++) {
         winglight_poll();
         wait_ms(20);
     }
-    static const char *names[WL_N] = {"ui", "di", "uo", "do"};
-    static const char *long_names[WL_N] = {"upper inner", "lower inner", "upper outer", "lower outer"};
+    static const char *names[WL_N] = {"upper", "lower"};
     for (int w = 0; w < 2; w++)
         for (int k = 0; k < WL_N; k++) {
             char name[32];
             snprintf(name, sizeof name, "light.%s_%s", w ? "left" : "right", names[k]);
             uint8_t a = (k & 1) ? ADDR_BH_WING_LOWER : ADDR_BH_WING_UPPER;
             if (!winglight.ok[w][k])
-                result(name, "FAIL", "%s BH1750 at 0x%02X (%s) not answering%s; pointing carries on without it", long_names[k],
-                       a, wing_pins[w][k >> 1], (k & 1) ? ": ADDR pin to 3V3?" : ": ADDR pin to GND?");
+                result(name, "FAIL", "%s BH1750 at 0x%02X (%s) not answering%s; that wing tracks on power", names[k],
+                       a, wing_pins[w], (k & 1) ? ": ADDR pin to 3V3?" : ": ADDR pin to GND?");
             else if (winglight.raw[w][k] == 65535)
                 result(name, "WARN", "saturated (65535 counts): too bright, lower WING_BH_MTREG in config.h");
             else
-                result(name, "PASS", "%s %.0f lux (gain %.3f); cover it and run again: should drop", long_names[k],
+                result(name, "PASS", "%s %.0f lux (gain %.3f); cover it and run again: should drop", names[k],
                        winglight.lux[w][k], winglight.gain[w][k]);
         }
 }

@@ -127,6 +127,8 @@ static bool sane_sign(float s) {
     return s == 1.0f || s == -1.0f;
 }
 
+_Static_assert(sizeof(((calrec_t *)0)->wing_gain) == sizeof winglight.gain, "the flash record holds every wing gain");
+
 void calib_boot(void) {
     if (!calstore_load(&rec)) {
         memset(&rec, 0, sizeof rec);
@@ -239,9 +241,9 @@ static bool step_compass(void) {
     return false;
 }
 
-// The eight wing sensors' gains. A BH1750's sensitivity is only good to about 20 %, and in a 4-quadrant strip a
-// sensor reading 10 % high becomes a few degrees of pointing error, so `cal` equalises them: under even light all
-// eight should read the same, and each gets gain = mean / its own reading. `even` = the user says the light is even
+// The four wing sensors' gains. A BH1750's sensitivity is only good to about 20 %, and the yaw compares the two
+// wings' light (a wing reading 5 % high is about 4 degrees of yaw), so `cal` equalises them: under even light all
+// four should read the same, and each gets gain = mean / its own reading. `even` = the user says the light is even
 // (`cal gains`, a sheet of paper over each strip): gains up to WING_GAIN_MIN..MAX are taken. Otherwise (plain `cal`,
 // whatever light is about) only within the BH1750's own +-20 % spread, else the light is probably not even.
 static void step_gains(const float mean_lux[2][WL_N], bool even) {
@@ -251,7 +253,7 @@ static void step_gains(const float mean_lux[2][WL_N], bool even) {
         for (int k = 0; k < WL_N; k++)
             if (winglight.ok[w][k] && winglight.raw[w][k] < 65535) sum += mean_lux[w][k], n++;
     if (n < 2 * WL_N) {
-        check("cal.wing_gains", even ? "FAIL" : "SKIP", "only %d of 8 wing sensors read: gains kept", n);
+        check("cal.wing_gains", even ? "FAIL" : "SKIP", "only %d of 4 wing sensors read: gains kept", n);
         return;
     }
     float mean = sum / (float)n, lo = even ? WING_GAIN_MIN : 1.0f / (1.0f + WING_GAIN_AUTO_SPREAD),
@@ -268,21 +270,20 @@ static void step_gains(const float mean_lux[2][WL_N], bool even) {
         }
     if (gmin < lo || gmax > hi) {
         check("cal.wing_gains", "WARN", "the light is not even (gains would be %.2f..%.2f): kept the old ones. Lay a "
-              "sheet of paper over each strip and run `cal gains`", (double)gmin, (double)gmax);
+              "sheet of paper over each wing tip's sensors and run `cal gains`", (double)gmin, (double)gmax);
         return;
     }
     memcpy(winglight.gain, g, sizeof g);
     memcpy(rec.wing_gain, g, sizeof g);
     rec.have |= CAL_HAVE_WING_GAIN;
-    check("cal.wing_gains", "PASS", "R %.2f %.2f %.2f %.2f L %.2f %.2f %.2f %.2f (UI DI UO DO), at %.0f lux",
-          (double)g[0][0], (double)g[0][1], (double)g[0][2], (double)g[0][3], (double)g[1][0], (double)g[1][1],
-          (double)g[1][2], (double)g[1][3], (double)mean);
+    check("cal.wing_gains", "PASS", "R %.2f %.2f L %.2f %.2f (upper lower), at %.0f lux", (double)g[0][0],
+          (double)g[0][1], (double)g[1][0], (double)g[1][1], (double)mean);
 }
 
 static void step_lights(bool even) {
     float sum[2][WL_N] = {{0}};
     int got[2][WL_N] = {{0}};
-    for (int i = 0; i < 40; i++) { // each of the eight read 10 times
+    for (int i = 0; i < 20; i++) { // each of the four read 10 times
         winglight_poll();
         for (int w = 0; w < 2; w++)
             for (int k = 0; k < WL_N; k++)
@@ -303,12 +304,11 @@ static void step_lights(bool even) {
     int wing_missing = missing;
     missing += !sensors.rear_ok;
     saturated += sensors.rear_ok && sensors.rear_raw == 65535;
-    const char *v = missing ? (wing_missing && wing_missing < 6 && sensors.rear_ok ? "WARN" : "FAIL")
+    const char *v = missing ? (wing_missing && wing_missing < 4 && sensors.rear_ok ? "WARN" : "FAIL")
                     : saturated ? "WARN" : "PASS";
-    check("cal.lights", v, "%s%swings R %.0f %.0f %.0f %.0f L %.0f %.0f %.0f %.0f lux (UI DI UO DO), rear %.0f; "
-          "cells R %.0f L %.0f mV", missing ? "not all answering (`test light`): " : "", saturated ? "saturated: " : "",
-          (double)mean[0][0], (double)mean[0][1], (double)mean[0][2], (double)mean[0][3], (double)mean[1][0],
-          (double)mean[1][1], (double)mean[1][2], (double)mean[1][3], (double)sensors.lux_rear,
+    check("cal.lights", v, "%s%swings R %.0f %.0f L %.0f %.0f lux (upper lower), rear %.0f; cells R %.0f L %.0f mV",
+          missing ? "not all answering (`test light`): " : "", saturated ? "saturated: " : "", (double)mean[0][0],
+          (double)mean[0][1], (double)mean[1][0], (double)mean[1][1], (double)sensors.lux_rear,
           (double)sensors.wing_right_mv, (double)sensors.wing_left_mv);
     step_gains(mean, even);
 }
@@ -452,11 +452,9 @@ void calib_command(const char *arg, const selftest_ctx_t *ctx) {
         if (cal_state.j_body > 0.0f) printf("  id inertia: J_body %.3g kg m^2 (config.h %.3g)\n", (double)cal_state.j_body,
                                             (double)BODY_INERTIA);
         if (cal_state.drag_nm > 0.0f) printf("  id drag: %.2f mN m\n", (double)(cal_state.drag_nm * 1e3f));
-        printf("  wing sensor gains%s: R %.3f %.3f %.3f %.3f L %.3f %.3f %.3f %.3f (UI DI UO DO)\n",
+        printf("  wing sensor gains%s: R %.3f %.3f L %.3f %.3f (upper lower)\n",
                (cal_state.have & CAL_HAVE_WING_GAIN) ? "" : " (none saved, all 1)", (double)winglight.gain[0][0],
-               (double)winglight.gain[0][1], (double)winglight.gain[0][2], (double)winglight.gain[0][3],
-               (double)winglight.gain[1][0], (double)winglight.gain[1][1], (double)winglight.gain[1][2],
-               (double)winglight.gain[1][3]);
+               (double)winglight.gain[0][1], (double)winglight.gain[1][0], (double)winglight.gain[1][1]);
     } else if (arg && !strcmp(arg, "forget")) {
         if (!ctx->idle) {
             printf("refused: `stop` first\n");
@@ -477,7 +475,7 @@ void calib_command(const char *arg, const selftest_ctx_t *ctx) {
     } else if (arg && !strcmp(arg, "still")) {
         run_cal(false, ctx);
     } else if (arg && !strcmp(arg, "gains")) {
-        // Equalise the eight wing sensors on their own, the user having made the light even (paper over each strip)
+        // Equalise the four wing sensors on their own, the user having made the light even (paper over each wing tip)
         begin("cal_gains");
         if (!ctx->idle) check("cal", "FAIL", "refused: `stop` first");
         else {
@@ -490,8 +488,8 @@ void calib_command(const char *arg, const selftest_ctx_t *ctx) {
     } else if (!arg) {
         run_cal(true, ctx);
     } else {
-        printf("cal: `cal` (the wheel moves: battery on, body free), `cal still`, `cal gains` (paper over each wing's "
-               "strip: equalises its sensors), `cal show`, `cal save`, `cal forget`\n");
+        printf("cal: `cal` (the wheel moves: battery on, body free), `cal still`, `cal gains` (paper over each wing "
+               "tip: equalises the four sensors), `cal show`, `cal save`, `cal forget`\n");
     }
 }
 

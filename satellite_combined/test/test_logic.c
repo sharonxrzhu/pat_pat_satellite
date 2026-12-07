@@ -29,9 +29,9 @@ static float noise(float size) {
 }
 
 // --- Plant ---------------------------------------------------------------------------------------------
-// The body's inertia about the axle: the v2 CAD (2026-12-07, ~1029 g turning), was 1.24e-3 for v1. Kept apart from
+// The body's inertia about the axle: the v2 CAD (2026-12-07, ~1047 g turning), was 1.24e-3 for v1. Kept apart from
 // config.h's BODY_INERTIA so the tests can tell the controller's guess from the plant's truth.
-#define PLANT_BODY_INERTIA 5.27e-3
+#define PLANT_BODY_INERTIA 5.40e-3
 typedef struct {
     float scale_i, drag, ohms, sun_scale;
     float wheel, body, heading, integral_unused;
@@ -70,12 +70,17 @@ static void plant_step(plant_t *p, float volts, float dt) {
     p->heading += p->body * dt;
 }
 
-// --- v2 light sensors: four in a strip at each wing tip, one at the rear ---------------------------------------
+// --- v2 light sensors: two at each wing tip, one at the rear ---------------------------------------------------
 // Body frame: x forward (the nose), y to the left, z up; anticlockwise from above is positive. A wing at servo angle t
-// has its face normal tilted t upward about its hinge (the y axis).
+// has its face normal tilted t upward about its hinge (the y axis). The bulb is a point bulb_mm from the axle (0: far
+// away, a plain direction); the wing sensors sit SENSOR_SPAN_MM out along the hinge axis (left wing +y), the rear one
+// on the axle.
 typedef struct {
     float x, y, z;
 } v3_t;
+
+#define SENSOR_SPAN_MM 167.2f // v2 CAD: the wing sensors' distance from the axle
+static float bulb_mm = 600.0f;  // where the plant's bulb is. The firmware does not need to know
 
 static v3_t sun_dir(float az, float el) { // az + = to the left (anticlockwise), el + = up
     return (v3_t){cosf(el) * cosf(az), cosf(el) * sinf(az), sinf(el)};
@@ -85,18 +90,17 @@ static float dot(v3_t a, v3_t b) {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
-// How the strip's normals are built. 0: as pointing.h assumes, cos(cant) (cos(tilt) f +- sin(tilt) e) +- sin(cant) o.
-// 1: the other order, tilt about the hinge and then turn about the wing's vertical, to see what a print that leans
-// the other way would cost.
-static int strip_order = 0;
+// How the normals are built. 0: as pointing.h assumes, cos(cant) (cos(tilt) f +- sin(tilt) e) + sin(cant) o.
+// 1: the other order, tilt about the hinge and then turn outward about the wing's vertical, to see what a print that
+// leans the other way would cost.
+static int head_order = 0;
 
-// wing 0 right, 1 left; s = pair * 2 + lower (pair 0 inner, 1 outer)
+// wing 0 right, 1 left; s 0 upper, 1 lower; both canted outward
 static v3_t sensor_normal(int wing, int s, float wing_deg) {
-    float t = wing_deg * DEG, a = ((s & 1) ? -1.0f : 1.0f) * HEAD_TILT_DEG * DEG,
-          c = ((s >> 1) ? 1.0f : -1.0f) * HEAD_CANT_DEG * DEG;
-    v3_t face = {cosf(t), 0.0f, sinf(t)}, edge = {-sinf(t), 0.0f, cosf(t)}, out = {0.0f, wing == 0 ? -1.0f : 1.0f, 0.0f};
+    float t = wing_deg * DEG, a = (s ? -1.0f : 1.0f) * HEAD_TILT_DEG * DEG, c = HEAD_CANT_DEG * DEG;
+    v3_t face = {cosf(t), 0.0f, sinf(t)}, edge = {-sinf(t), 0.0f, cosf(t)}, out = {0.0f, wing ? 1.0f : -1.0f, 0.0f};
     float kf = cosf(c) * cosf(a), ke = cosf(c) * sinf(a), ko = sinf(c);
-    if (strip_order) kf = cosf(a) * cosf(c), ke = sinf(a), ko = cosf(a) * sinf(c);
+    if (head_order) kf = cosf(a) * cosf(c), ke = sinf(a), ko = cosf(a) * sinf(c);
     return (v3_t){kf * face.x + ke * edge.x + ko * out.x, kf * face.y + ke * edge.y + ko * out.y,
                   kf * face.z + ke * edge.z + ko * out.z};
 }
@@ -106,7 +110,8 @@ typedef struct {
     float rear;
 } lights_t;
 
-// Each sensor sees the bulb by a cosine, plus even room light, then rounds to the BH1750's 4-lux low-res steps.
+// Each sensor sees the bulb by a cosine (lux `sun` at the axle's distance, falling as the inverse square), plus even
+// room light, then rounds to the BH1750's 4-lux low-res steps.
 static float one_light(v3_t n, v3_t s, float sun, float room) {
     float c = dot(n, s);
     float lux = (c > 0 ? c * sun : 0) + room;
@@ -115,12 +120,21 @@ static float one_light(v3_t n, v3_t s, float sun, float room) {
 }
 
 static wing_light_t one_wing(int wing, v3_t s, float wing_deg, float sun, float room) {
+    // From this wing's tip to the bulb
+    v3_t u = s;
+    float near = sun;
+    if (bulb_mm > 0.0f) {
+        float ty = (wing ? 1.0f : -1.0f) * SENSOR_SPAN_MM;
+        v3_t v = {s.x * bulb_mm, s.y * bulb_mm - ty, s.z * bulb_mm};
+        float d = sqrtf(dot(v, v));
+        u = (v3_t){v.x / d, v.y / d, v.z / d};
+        near = sun * (bulb_mm / d) * (bulb_mm / d);
+    }
     wing_light_t w;
     for (int i = 0; i < SUN_N; i++) {
-        w.lux[i] = one_light(sensor_normal(wing, i, wing_deg), s, sun, room);
+        w.lux[i] = one_light(sensor_normal(wing, i, wing_deg), u, near, room);
         w.ok[i] = true;
     }
-    w.angle = wing_deg * DEG;
     return w;
 }
 
@@ -323,7 +337,6 @@ static void test_wheel_limit(void) {
 static wing_light_t flat(float lux) { // every sensor the same, wing flat
     wing_light_t w;
     for (int i = 0; i < SUN_N; i++) w.lux[i] = lux, w.ok[i] = true;
-    w.angle = 0;
     return w;
 }
 
@@ -335,87 +348,112 @@ static float true_tilt(float az, float el, float wing_deg) {
     return atan2f(-sinf(t) * s.x + cosf(t) * s.z, cosf(t) * s.x + sinf(t) * s.z) / DEG;
 }
 
+// The yaw error pointing.h's estimate means for a light at az, el (deg): atan2(sideways part, the rest)
+static float want_yaw(float az, float el) {
+    v3_t s = sun_dir(az * DEG, el * DEG);
+    return atan2f(s.y, sqrtf(s.x * s.x + s.z * s.z)) / DEG;
+}
+
 static void test_sun(void) {
-    printf("sun angle from the wing sensors\n");
+    printf("sun angle from the wing sensors (two a wing, canted %.0f deg out)\n", (double)HEAD_CANT_DEG);
     sun_geom_t g = geom();
     srand(1);
-    // The firmware's normals are the same as the model's
-    for (int w = 0; w < 2; w++)
-        for (int i = 0; i < SUN_N; i++) {
-            float n[3];
-            sun_sensor_normal(&g, w, i, 17 * DEG, n);
-            v3_t m = sensor_normal(w, i, 17);
-            CHECK(fabsf(n[0] - m.x) + fabsf(n[1] - m.y) + fabsf(n[2] - m.z) < 1e-5f, "normal %d %d", w, i);
-        }
-    // Wings flat, light level with them: the fit is exact, so only the 4-lux steps and 1 % noise remain
-    for (float a = -60; a <= 60; a += 5) {
-        float worst = 0;
-        for (int k = 0; k < 20; k++) {
-            lights_t l = lights_at(a * DEG, 0, 0, 0, 3000, 0);
-            sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
-            CHECK(s.view == SUN_AHEAD && s.yaw_ok[0] && s.yaw_ok[1], "%f: not ahead", a);
-            worst = fmaxf(worst, fabsf(s.error / DEG - a));
-            // With room light on all nine, the dimmest one takes it back off
-            lights_t l2 = lights_at(a * DEG, 0, 0, 0, 3000, 200);
-            sun_t s2 = sun_estimate(&l2.right, &l2.left, l2.rear, &g);
-            worst = fmaxf(worst, fabsf(s2.error / DEG - a));
-        }
-        CHECK(worst < 2.0f, "yaw %.0f deg read up to %.1f deg off", a, worst);
+    // Wings flat, light level with them: exact for a far light, so only the 4-lux steps and 1 % noise remain (two
+    // sensors a wing, the cant's 15 deg turning a small left/right difference into the angle: 2 deg allowed). A bulb
+    // 600 or 300 mm away adds its parallax (the nearer tip also sees more): zero stays zero and the sign stays right,
+    // the error reads bigger (WING_YAW_GAIN, `set yaw_gain`, can take that back out)
+    const float dists[] = {0, 600, 300};
+    for (int d = 0; d < 3; d++) {
+        bulb_mm = dists[d];
+        float worst = 0, at10 = 0;
+        for (float a = -60; a <= 60; a += 5)
+            for (int k = 0; k < 20; k++) {
+                lights_t l = lights_at(a * DEG, 0, 0, 0, 3000, k & 1 ? 200 : 0);
+                sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
+                CHECK(s.view == SUN_AHEAD && s.yaw_ok[0] && s.yaw_ok[1], "%f: not ahead", a);
+                float got = s.error / DEG, off = fabsf(got - a);
+                worst = fmaxf(worst, off);
+                if (a == 10) at10 += got / 20.0f;
+                if (!d) CHECK(off < 2.0f, "far light: yaw %.0f read %.1f", a, got);
+                else if (a == 0) CHECK(off < 2.0f, "bulb %.0f mm: square on read %.1f", (double)bulb_mm, got);
+                else CHECK(got * a > 0 && fabsf(got) > fabsf(a) - 2.0f, "bulb %.0f mm: yaw %.0f read %.1f",
+                           (double)bulb_mm, a, got);
+            }
+        printf("  %s: yaw up to %.1f deg off over +-60; 10 deg reads %.1f\n", d ? (d == 1 ? "bulb 600 mm" : "bulb 300 mm")
+               : "far light", worst, at10);
     }
-    // Each wing alone gives the yaw too (its four sensors are a whole 2-axis sun sensor)
-    for (int w = 0; w < 2; w++)
-        for (float a = -50; a <= 50; a += 10) {
-            lights_t l = lights_at(a * DEG, 10 * DEG, 10, 10, 3000, 100);
-            wing_light_t *off = w ? &l.right : &l.left;
-            for (int i = 0; i < SUN_N; i++) off->ok[i] = false;
-            sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
-            CHECK(s.yaw_ok[w] && !s.yaw_ok[!w] && fabsf(s.error / DEG - a) < 2.5f, "only wing %d: yaw %.0f read %.1f",
-                  w, a, s.error / DEG);
-            CHECK(s.tilt_ok[w] && fabsf(s.tilt[w] / DEG - true_tilt(a, 10, 10)) < 1.5f && !s.tilt_ok[!w],
-                  "only wing %d: tilt %.1f, want %.1f", w, s.tilt[w] / DEG, true_tilt(a, 10, 10));
-        }
-    // Tilt: light straight ahead in yaw, above or below the flat wings
+    bulb_mm = 0;
+    // The wings at different angles (each aims on its own): the yaw does not care
+    for (float a = -40; a <= 40; a += 10) {
+        lights_t l = lights_at(a * DEG, 10 * DEG, -10, 35, 3000, 100);
+        sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
+        CHECK(fabsf(s.error / DEG - want_yaw(a, 10)) < 2.5f, "wings at -10 and 35 deg, yaw %.0f read %.1f want %.1f", a,
+              s.error / DEG, want_yaw(a, 10));
+        CHECK(fabsf(s.tilt[0] / DEG - true_tilt(a, 10, -10)) < 2.0f && fabsf(s.tilt[1] / DEG - true_tilt(a, 10, 35)) < 2.0f,
+              "wings at -10 and 35 deg, yaw %.0f: tilts %.1f %.1f want %.1f %.1f", a, s.tilt[0] / DEG, s.tilt[1] / DEG,
+              true_tilt(a, 10, -10), true_tilt(a, 10, 35));
+    }
+    // Tilt: light straight ahead in yaw, above or below the flat wings (two sensors with 1 % noise each: 2 deg allowed)
     for (float e = -50; e <= 50; e += 5) {
         lights_t l = lights_at(0, e * DEG, 0, 0, 3000, 100);
         sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
         for (int w = 0; w < 2; w++)
-            CHECK(s.tilt_ok[w] && fabsf(s.tilt[w] / DEG - e) < 1.5f, "tilt %.0f: wing %d read %.1f", e, w, s.tilt[w] / DEG);
-        CHECK(fabsf(s.error / DEG) < 1.5f, "tilt %.0f: yaw read %.1f", e, s.error / DEG);
+            CHECK(s.tilt_ok[w] && fabsf(s.tilt[w] / DEG - e) < 2.0f, "tilt %.0f: wing %d read %.1f", e, w, s.tilt[w] / DEG);
+        // one reading, 1 % noise a sensor: the far-off tilt's V^2 term adds to it
+        CHECK(fabsf(s.error / DEG) < 3.0f + 0.05f * fabsf(e), "tilt %.0f: yaw read %.1f", e, s.error / DEG);
     }
-    // Wings turned to a light 30 deg up and off to one side: with all four sensors the fit is exact in both axes, and
-    // the servo angle turns each wing's answer back into the body's yaw
+    // Wings turned to a light 30 deg up and off to one side: the yaw reads the light's sideways angle (a little under
+    // the heading error, which only slows the turn), each wing's tilt is exact in its own frame with the cant's share
+    // taken out
     for (float a = -50; a <= 50; a += 10) {
         lights_t l = lights_at(a * DEG, 30 * DEG, 30, 30, 3000, 100);
         sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
-        float got = s.error / DEG;
-        CHECK(fabsf(got - a) < 2.0f, "yaw %.0f with the light 30 deg up read %.1f", a, got);
+        CHECK(fabsf(s.error / DEG - want_yaw(a, 30)) < 2.5f, "yaw %.0f with the light 30 deg up read %.1f, want %.1f", a,
+              s.error / DEG, want_yaw(a, 30));
         // in the wing's own frame the light is still a little above the face when off to the side (30 deg up, 50 deg
-        // across: about 7 deg): that is the true tilt error for a wing that can only turn about its hinge
+        // across: about 7 deg): that is the true tilt error for a wing that can only turn about its hinge. Two sensors
+        // with 1 % noise each, the light oblique to them: about 1 deg of noise, so 2.5 deg allowed
         float want = true_tilt(a, 30, 30);
         for (int w = 0; w < 2; w++)
-            CHECK(s.tilt_ok[w] && fabsf(s.tilt[w] / DEG - want) < 1.5f, "yaw %.0f, wings on the light: wing %d tilt "
+            CHECK(s.tilt_ok[w] && fabsf(s.tilt[w] / DEG - want) < 2.5f, "yaw %.0f, wings on the light: wing %d tilt "
                   "%.1f, want %.1f", a, w, s.tilt[w] / DEG, want);
     }
     // A wing turned 20 deg below the light sees +20 deg of tilt error, the other wing on the light sees 0
     lights_t l = lights_at(0, 25 * DEG, 5, 25, 3000, 100);
     sun_t s = sun_estimate(&l.right, &l.left, l.rear, &g);
-    CHECK(fabsf(s.tilt[0] / DEG - 20) < 1.5f && fabsf(s.tilt[1] / DEG) < 1.5f, "per-wing tilt %.1f %.1f",
+    CHECK(fabsf(s.tilt[0] / DEG - 20) < 2.0f && fabsf(s.tilt[1] / DEG) < 2.0f, "per-wing tilt %.1f %.1f",
           s.tilt[0] / DEG, s.tilt[1] / DEG);
-    // Out to the side: the estimate saturates but keeps its sign, so the body still turns the right way. Past about
-    // 95 deg the rear sensor reads more and it counts as behind, still with the right side. Past about 105 deg no wing
-    // sensor sees the bulb at all (the outer ones lean only 15 deg out), so there is no side to tell: the search then
-    // turns anticlockwise
-    for (float a = 60; a <= 100; a += 5) {
-        lights_t r = lights_at(a * DEG, 0, 0, 0, 3000, 100), lf = lights_at(-a * DEG, 0, 0, 0, 3000, 100);
-        sun_t sr = sun_estimate(&r.right, &r.left, r.rear, &g), sl = sun_estimate(&lf.right, &lf.left, lf.rear, &g);
-        CHECK(sr.error > 50 * DEG && (a < 95 ? sr.view == SUN_AHEAD : sr.view != SUN_NONE), "light %.0f deg left "
-              "read %.1f, view %d", a, sr.error / DEG, sr.view);
-        CHECK(sl.error < -50 * DEG && (a < 95 ? sl.view == SUN_AHEAD : sl.view != SUN_NONE), "light %.0f deg right "
-              "read %.1f, view %d", a, sl.error / DEG, sl.view);
-    }
+    // Out to the side: the estimate saturates but keeps its sign, so the body still turns the right way. Past 90 deg
+    // the outward cant lets the near wing see the bulb to about 105 deg (ahead or behind, whichever of it and the rear
+    // reads more), so the side is still known. Past that no wing sees it: never the wrong side, and the search turns
+    // anticlockwise
+    for (bulb_mm = 0; bulb_mm <= 600; bulb_mm += 600)
+        for (float a = 60; a <= 120; a += 5) {
+            lights_t r = lights_at(a * DEG, 0, 0, 0, 3000, 100), lf = lights_at(-a * DEG, 0, 0, 0, 3000, 100);
+            sun_t sr = sun_estimate(&r.right, &r.left, r.rear, &g), sl = sun_estimate(&lf.right, &lf.left, lf.rear, &g);
+            if (a < 90) {
+                CHECK(sr.error > 45 * DEG && sr.view == SUN_AHEAD, "light %.0f deg left read %.1f, view %d", a,
+                      sr.error / DEG, sr.view);
+                CHECK(sl.error < -45 * DEG && sl.view == SUN_AHEAD, "light %.0f deg right read %.1f, view %d", a,
+                      sl.error / DEG, sl.view);
+            } else if (a <= 100) {
+                CHECK(sr.error > 45 * DEG && sr.view != SUN_NONE, "light %.0f deg left read %.1f, view %d", a,
+                      sr.error / DEG, sr.view);
+                CHECK(sl.error < -45 * DEG && sl.view != SUN_NONE, "light %.0f deg right read %.1f, view %d", a,
+                      sl.error / DEG, sl.view);
+            } else {
+                CHECK(sr.error >= 0 && sr.view != SUN_AHEAD, "light %.0f deg left read %.1f, view %d", a, sr.error / DEG,
+                      sr.view);
+                CHECK(sl.error <= 0 && sl.view != SUN_AHEAD, "light %.0f deg right read %.1f, view %d", a,
+                      sl.error / DEG, sl.view);
+            }
+        }
+    bulb_mm = 0;
     wing_light_t dim = flat(10);
     CHECK(sun_estimate(&dim, &dim, 9, &g).view == SUN_NONE, "dark room");
-    // Behind: the rear sensor reads most; the sides still say which way to search
+    wing_light_t room = flat(300);
+    CHECK(sun_estimate(&room, &room, 300, &g).view == SUN_NONE, "bright room, no bulb: nothing to lock on");
+    // Behind: the rear sensor reads most; never the wrong side, and no tilt
     for (float a = 120; a <= 175; a += 15) {
         lights_t bl = lights_at(a * DEG, 0, 0, 0, 3000, 100), br = lights_at(-a * DEG, 0, 0, 0, 3000, 100);
         sun_t sb = sun_estimate(&bl.right, &bl.left, bl.rear, &g);
@@ -427,53 +465,43 @@ static void test_sun(void) {
     CHECK(sun_estimate(&rb, &lb, 2000, &g).error > 0, "behind, left brighter");
     CHECK(sun_estimate(&lb, &rb, 2000, &g).error < 0, "behind, right brighter");
 
-    // Dropouts. Any one sensor gone: the other three on that wing still fit exactly
+    // Dropouts. One sensor gone on a wing aimed at the light: no tilt from that wing (it tracks on power), the yaw
+    // carries on roughly from the sensor left
     for (int w = 0; w < 2; w++)
-        for (int i = 0; i < SUN_N; i++) {
-            lights_t d = lights_at(20 * DEG, 15 * DEG, 10, 10, 3000, 100);
-            (w ? &d.left : &d.right)->ok[i] = false;
-            sun_t sd = sun_estimate(&d.right, &d.left, d.rear, &g);
-            CHECK(sd.yaw_ok[w] && fabsf(sd.error / DEG - 20) < 2.5f, "wing %d sensor %d out: yaw %.1f", w, i,
-                  sd.error / DEG);
-            CHECK(sd.tilt_ok[w] && fabsf(sd.tilt[w] / DEG - true_tilt(20, 15, 10)) < 2.0f, "wing %d sensor %d out: "
-                  "tilt %.1f", w, i, sd.tilt[w] / DEG);
-        }
-    // A whole pair (one bus) gone on each wing: no yaw from either wing alone, but each still aims on its other pair,
-    // and the two pairs left fitted together give the yaw
-    for (int p = 0; p < 2; p++) {
-        lights_t d = lights_at(-25 * DEG, 10 * DEG, 0, 0, 3000, 100);
-        for (int k = 0; k < 2; k++) d.right.ok[p * 2 + k] = d.left.ok[p * 2 + k] = false;
-        sun_t sd = sun_estimate(&d.right, &d.left, d.rear, &g);
-        CHECK(!sd.yaw_ok[0] && !sd.yaw_ok[1] && sd.view == SUN_AHEAD && fabsf(sd.error / DEG + 25) < 3.0f,
-              "pair %d out on both wings: yaw %.1f", p, sd.error / DEG);
-        for (int w = 0; w < 2; w++) // a single pair's tilt is exact only square-on in yaw; 25 deg off costs a little
-            CHECK(sd.tilt_ok[w] && fabsf(sd.tilt[w] / DEG - true_tilt(-25, 10, 0)) < 3.0f, "pair %d out: wing %d tilt "
-                  "%.1f, want %.1f", p, w, sd.tilt[w] / DEG, true_tilt(-25, 10, 0));
-    }
-    // A wing whose sensors all failed does not aim; the other one does, and gives the yaw
+        for (int i = 0; i < SUN_N; i++)
+            for (float a = -30; a <= 30; a += 30) {
+                lights_t d = lights_at(a * DEG, 15 * DEG, 15, 15, 3000, 100);
+                (w ? &d.left : &d.right)->ok[i] = false;
+                sun_t sd = sun_estimate(&d.right, &d.left, d.rear, &g);
+                CHECK(sd.yaw_ok[w] && fabsf(sd.error / DEG - want_yaw(a, 15)) < 0.2f * fabsf(a) + 3.0f, "wing %d sensor "
+                      "%d out: yaw %.0f read %.1f", w, i, a, sd.error / DEG);
+                CHECK(!sd.tilt_ok[w] && sd.tilt_ok[!w], "wing %d sensor %d out: still aiming on it", w, i);
+            }
+    // A wing whose sensors all failed: no yaw at all (`point` stops), the other wing still aims
     lights_t f = lights_at(10 * DEG, 10 * DEG, 0, 0, 3000, 100);
     for (int i = 0; i < SUN_N; i++) f.left.ok[i] = false;
     sun_t sf = sun_estimate(&f.right, &f.left, f.rear, &g);
-    CHECK(sf.tilt_ok[0] && !sf.tilt_ok[1] && fabsf(sf.error / DEG - 10) < 2.5f, "failed left wing sensors still trusted");
-    // Gain mismatch: one sensor reading 10 % high turns into an angle offset, which `cal`'s gains take back out
+    CHECK(sf.tilt_ok[0] && !sf.tilt_ok[1] && !sf.yaw_ok[1] && sf.error == 0.0f, "failed left wing sensors still trusted");
+    // Gain mismatch: one wing reading 5 % high turns into a yaw offset, which `cal`'s gains take back out
     lights_t m = lights_at(0, 0, 0, 0, 3000, 100);
-    m.left.lux[SUN_UO] *= 1.1f;
+    for (int i = 0; i < SUN_N; i++) m.left.lux[i] *= 1.05f;
     sun_t sm = sun_estimate(&m.right, &m.left, m.rear, &g);
-    CHECK(fabsf(sm.error / DEG) > 0.5f || fabsf(sm.tilt[1] / DEG) > 0.5f, "a 10 %% gain error shows (%.2f, %.2f)",
-          sm.error / DEG, sm.tilt[1] / DEG);
-    m.left.lux[SUN_UO] /= 1.1f;
+    printf("  left wing 5 %% high: %.1f deg of yaw\n", sm.error / DEG);
+    CHECK(sm.error / DEG > 1.0f, "a 5 %% gain error shows (%.2f)", sm.error / DEG);
+    for (int i = 0; i < SUN_N; i++) m.left.lux[i] /= 1.05f;
     sm = sun_estimate(&m.right, &m.left, m.rear, &g);
-    CHECK(fabsf(sm.error / DEG) < 1.5f && fabsf(sm.tilt[1] / DEG) < 1.5f, "gain corrected (%.2f, %.2f)", sm.error / DEG,
-          sm.tilt[1] / DEG);
-    // A strip printed with the other order of rotations: still steers the right way and settles within a few degrees
-    strip_order = 1;
+    CHECK(fabsf(sm.error / DEG) < 2.0f, "gain corrected (%.2f)", sm.error / DEG);
+    // Heads printed with the other order of rotations: still steers the right way and settles within a few degrees
+    head_order = 1;
     for (float a = -40; a <= 40; a += 20) {
         lights_t o = lights_at(a * DEG, 20 * DEG, 20, 20, 3000, 100);
         sun_t so = sun_estimate(&o.right, &o.left, o.rear, &g);
-        CHECK(fabsf(so.error / DEG - a) < 0.15f * fabsf(a) + 1.5f && fabsf(so.tilt[0] / DEG - true_tilt(a, 20, 20)) < 3.0f,
-              "other strip order, yaw %.0f read %.1f, tilt %.1f", a, so.error / DEG, so.tilt[0] / DEG);
+        CHECK(fabsf(so.error / DEG - want_yaw(a, 20)) < 0.15f * fabsf(a) + 1.5f &&
+              fabsf(so.tilt[0] / DEG - true_tilt(a, 20, 20)) < 3.0f, "other head order, yaw %.0f read %.1f, tilt %.1f", a,
+              so.error / DEG, so.tilt[0] / DEG);
     }
-    strip_order = 0;
+    head_order = 0;
+    bulb_mm = 600.0f;
 }
 
 static void report(const char *name, run_t r) {
@@ -490,13 +518,16 @@ typedef struct {
 
 static const scenario_t scenarios[] = {
     {"sealed, 60 deg", 60, 40, 1, 1, 5, 3000, 100, 0, 8, 4, 0},
-    {"sealed, -90 deg", -90, 40, 1, 1, 5, 3000, 100, 0, 8, 4, 0},
+        {"sealed, -90 deg", -90, 40, 1, 1, 5, 3000, 100, 0, 8, 4, 0},
     {"seals out, 60 deg", 60, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4, 0},
     {"seals out, -90 deg", -90, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4, 0},
     {"seals out, sun behind", 170, 60, 1, 0.2f, 5, 3000, 100, 0, 15, 4, 0},
     // Sealed bearings eat wheel speed the whole turn: the wheel reaches its unload limit 25 deg short and has to bleed
     // down before finishing, about 21 s on the 3S pack. (On v1's 2S pack the motor ran out of voltage first: 28 s.)
     {"sealed, sun behind", 170, 60, 1, 1, 5, 3000, 100, 0, 25, 4, 0},
+    // Behind on the right: no wing sees it, so the search goes the long way round, anticlockwise
+    {"seals out, behind on the right", -150, 60, 1, 0.2f, 5, 3000, 100, 0, 25, 4, 0},
+    {"sealed, behind on the right", -150, 60, 1, 1, 5, 3000, 100, 0, 40, 4, 0},
     {"seals out, sun moves 3 deg/s", 10, 60, 1, 0.2f, 5, 3000, 100, 0.05f, 8, 6, 0},
     {"sealed, sun moves 0.5 deg/s", 10, 120, 1, 1, 5, 3000, 100, 0.0087f, 8, 6, 0},
     {"body inertia +50 %", 60, 40, 1.5f, 1, 5, 3000, 100, 0, 10, 4, 0},
@@ -530,6 +561,21 @@ static void test_closed_loop(void) {
             CHECK(r.peak_wheel < 2300, "%s seed %d wheel hit %.0f rpm", c->name, seed, r.peak_wheel);
         }
     }
+    // v2: the bulb's distance does not matter to the estimate: a far light, and one close up. Sealed, from 60 deg
+    const float dists[] = {0, 300};
+    for (int i = 0; i < 2; i++) {
+        bulb_mm = dists[i];
+        for (int seed = 0; seed < 5; seed++) {
+            srand(4760 + (unsigned)seed * 17);
+            run_t r = fly(60, 40, plant(1, 1, 5), 3000, 100, 0, false, 0);
+            const char *name = i ? "bulb 300 mm away" : "far light";
+            if (seed == 0) report(name, r);
+            CHECK(r.settle_s < 8.0f, "%s seed %d settled at %.1f s", name, seed, r.settle_s);
+            CHECK(fabsf(r.final_err) < 4.0f, "%s seed %d ended %.1f deg off", name, seed, r.final_err);
+            CHECK(r.peak_wheel < 2300, "%s seed %d wheel hit %.0f rpm", name, seed, r.peak_wheel);
+        }
+    }
+    bulb_mm = 600.0f;
 }
 
 
@@ -676,7 +722,7 @@ static void test_vbatt(void) {
     vbatt_t b;
     vbatt_init(&b, VBATT_CAPACITY_J, VBATT_LOAD_W, 0.0f);
     CHECK(vbatt_pct(&b) == 0.0f, "starts empty");
-    // 1 V on each wing across 47 ohm: 42.6 mW in, less the load, for 60 s
+    // 1 V on each wing across 22 ohm: 90.9 mW in, less the load, for 60 s
     for (int i = 0; i < 6000; i++) vbatt_step(&b, 1.0f, 1.0f, WING_LOAD_OHMS, 0.01f);
     float want = (2.0f / WING_LOAD_OHMS - VBATT_LOAD_W) * 60.0f;
     CHECK(fabsf(b.energy_j - want) < 0.01f, "60 s at 1 V: %.3f J, want %.3f", b.energy_j, want);

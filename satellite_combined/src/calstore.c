@@ -9,7 +9,7 @@
 #include "pico/flash.h"
 
 #define MAGIC 0x50434C31u // "PCL1"
-#define VERSION 2u // 2: v2 hardware, the eight wing sensors' gains added
+#define VERSION 3u // 2: v2 hardware, eight wing sensors' gains added; 3: back to four wing sensors (2 per wing)
 
 _Static_assert(sizeof(calrec_t) <= FLASH_PAGE_SIZE, "one flash page");
 _Static_assert(CALSTORE_OFFSET >= 0x2000u + 2u * 1900u * 1024u, "inside the A/B slots of partitions.json");

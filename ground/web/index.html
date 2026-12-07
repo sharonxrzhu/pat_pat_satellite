@@ -284,7 +284,7 @@
       <div class="card stat c3"><p class="label"><span>Light</span></p><span class="num small" id="cLux">–</span><span class="unit">lux</span>
         <p class="caption">Left wing · right wing · rear (each wing's two sensors averaged)</p></div>
       <div class="card stat c3"><p class="label"><span>Wing light sensors</span></p><span class="num small" id="cWlux">–</span><span class="unit">lux</span>
-        <p class="caption" id="cWluxNote">Each wing: UI DI UO DO (upper/lower, inner/outer)</p></div>
+        <p class="caption" id="cWluxNote">Right upper/lower · left upper/lower</p></div>
       <div class="card stat c3"><p class="label"><span>Wing tilt error</span></p><span class="num small" id="cTilt">–</span><span class="unit">°</span>
         <p class="caption" id="cTiltNote">Right · left, + = the light is above the cells</p></div>
       <div class="card stat c3"><p class="label"><span>Virtual battery</span></p><span class="num" id="cVbatt">–</span><span class="unit">%</span>
@@ -606,11 +606,11 @@ function tele(t) {
   $('cWdeg').textContent = t.wing_deg.map(v => f(v)).join(' · ');
   $('cWstate').textContent = 'Right ' + t.wing_state[0] + ' · left ' + t.wing_state[1];
   if (t.wlux) {
-    const four = w => t.wlux.slice(4 * w, 4 * w + 4).map(v => f(v)).join(' ');
-    $('cWlux').textContent = t.wlux.length >= 8 ? 'R ' + four(0) + ' · L ' + four(1) : t.wlux.map(v => f(v)).join(' ');
-    const fromWing = t.yaw_ok ? (t.yaw_ok[0] && t.yaw_ok[1] ? 'yaw from both wings' : t.yaw_ok[0] ? 'yaw from the right wing'
-      : t.yaw_ok[1] ? 'yaw from the left wing' : 'yaw from the pairs together') : '';
-    $('cWluxNote').textContent = 'UI DI UO DO, ' + fromWing + (t.seen.left && t.seen.right ? '' : ' · a wing has no whole pair');
+    const two = w => t.wlux.slice(2 * w, 2 * w + 2).map(v => f(v)).join('/');
+    $('cWlux').textContent = t.wlux.length === 4 ? two(0) + ' · ' + two(1) : t.wlux.map(v => f(v)).join(' ');
+    const noYaw = t.yaw_ok && !(t.yaw_ok[0] && t.yaw_ok[1]) ? ' · NO YAW: a wing has no sensor' : '';
+    $('cWluxNote').textContent = 'Right upper/lower · left upper/lower' + noYaw +
+      (t.seen.left && t.seen.right ? '' : ' · a wing is down to one sensor (tracks on power)');
     $('cTilt').textContent = t.tilt.map((v, i) => t.tilt_ok[i] ? f(v, 1) : '–').join(' · ');
     $('cTiltNote').textContent = ['Too dark to see the light', 'The light is behind', 'Right · left, + = the light is above the cells'][t.view] || '';
   }
@@ -902,21 +902,20 @@ function judgeAll() {
   part('i2c1', 'I2C1 bus', 'SDA GP10 · SCL GP11 · wheel encoder 0x36 only (v2: the front lights are gone)', [],
     ['Speed not 400 kHz', 'Bus held low at start-up', 'Encoder failing'],
     r => { bus(1, 10, 11, [['Encoder', x => x.enc.err]])(r); });
-  // v2: four software I2C buses, 100 kHz, each with one inner or outer pair of a wing's strip (upper 0x23, lower 0x5C)
-  const BUSES = [['Right inner', 'GP18 SDA / GP19 SCL', 0, 0], ['Right outer', 'GP22 SDA / GP7 SCL', 0, 1],
-                 ['Left inner', 'GP16 SDA / GP17 SCL', 1, 0], ['Left outer', 'GP20 SDA / GP21 SCL', 1, 1]];
-  const wingBus = (w, p, pins) => r => {
+  // v2: each wing's two BH1750s on a software I2C bus of their own, 100 kHz (upper 0x23, lower 0x5C)
+  const BUSES = [['Right', 'GP18 SDA / GP19 SCL', 0], ['Left', 'GP16 SDA / GP17 SCL', 1]];
+  const wingBus = (w, pins) => r => {
     if (!need(r, true)) return;
-    const wl = h.wing_light; if (!wl || wl.ok.length < 8) { r.lvl = 'nodata'; r.say = 'No numbers for this bus (older build)'; return; }
-    const i = 4 * w + 2 * p, clear = wl.bus_clear[2 * w + p];
+    const wl = h.wing_light; if (!wl || wl.ok.length !== 4) { r.lvl = 'nodata'; r.say = 'No numbers for this bus (other build)'; return; }
+    const i = 2 * w, clear = wl.bus_clear[w];
     r.rows.push(['Speed', '100 kHz (software)'], ['At start-up', clear ? 'free (SDA and SCL high)' : 'held low, freed by clocking'],
                 ['Upper 0x23', wl.ok[i] ? 'reading' : 'NOT reading'], ['Lower 0x5C', wl.ok[i + 1] ? 'reading' : 'NOT reading']);
     if (!clear) r.issues.push({lvl: 'warn', what: `At start-up SDA or SCL (${pins}) was held low.`, fix: 'A sensor wired wrong, or slow edges: the GY-302 boards\' own pull-ups may be too weak at this length, add 4.7k from SDA and SCL to 3V3. The firmware clocked it free.'});
-    if (!wl.ok[i] && !wl.ok[i + 1]) r.issues.push({lvl: 'bad', what: 'Neither sensor on this bus answers.', fix: `Check ${pins}, 3V3 and GND through the hinge. Pointing carries on with the other pairs.`});
+    if (!wl.ok[i] && !wl.ok[i + 1]) r.issues.push({lvl: 'bad', what: 'Neither sensor on this bus answers.', fix: `Check ${pins}, 3V3 and GND through the hinge. Without this wing the yaw can't be found: pointing stops.`});
   };
-  for (const [name, pins, w, p] of BUSES)
-    part(`wbus${w}${p}`, `${name} pair bus (software I2C)`, `${pins} · upper 0x23, lower 0x5C`, [new RegExp(`^i2c\\.wing_${name.toLowerCase().replace(' ', '_')}$`)],
-      ['Bus held low at start-up', 'Nothing answering (hinge wiring, pull-ups)'], wingBus(w, p, pins));
+  for (const [name, pins, w] of BUSES)
+    part(`wbus${w}`, `${name} wing bus (software I2C)`, `${pins} · upper 0x23, lower 0x5C`, [new RegExp(`^i2c\\.wing_${name.toLowerCase()}$`)],
+      ['Bus held low at start-up', 'Nothing answering (hinge wiring, pull-ups)'], wingBus(w, pins));
 
   part('gyro', 'Gyro (MPU-6050)', 'I2C0 0x68 · Z axis · ±250 °/s, 131 counts per °/s · 44 Hz filter', [/^imu\./, /^i2c0\.68$/],
     ['Not answering at 0x68', 'Frozen: same reading 20+ times (asleep after a supply dip)', 'Saturated past 250 °/s', 'Bias over 5 °/s (spec ±20, usually 0.5–3)', 'Noisy or drifting when sitting still', 'Read errors', 'Clone chip (WHO_AM_I not 0x68)'], r => {
@@ -965,39 +964,37 @@ function judgeAll() {
         r.issues.push({lvl: 'warn', what: `Stuck at ${f(mine[0])} lux for 10 s while the others change.`, fix: 'Its reading stopped updating: reseat its plug, or restart.'});
     }
   };
-  // v2: four BH1750s per wing in a strip at the tip, a 4-quadrant sun sensor: upper/lower tilted 20 deg about the hinge,
-  // inner/outer canted 15 deg. Order in the arrays: right UI DI UO DO, then left
-  const SENSORS = ['Upper inner', 'Lower inner', 'Upper outer', 'Lower outer'];
+  // v2: two BH1750s per wing at the tip, upper and lower tilted 20 deg either way about the hinge and both canted 15 deg
+  // outward. The yaw compares the two wings (a light on the left meets the left wing's sensors squarer). Order in the arrays: right upper, lower, then left
+  const SENSORS = ['Upper', 'Lower'];
   const wingLight = w => r => {
     if (!need(r)) return;
-    if (t.wlux && t.wlux.length >= 8) r.rows.push(['UI DI UO DO', t.wlux.slice(4 * w, 4 * w + 4).map(v => f(v)).join(' · ') + ' lux']);
+    if (t.wlux && t.wlux.length === 4) r.rows.push(['Upper / lower', t.wlux.slice(2 * w, 2 * w + 2).map(v => f(v)).join(' / ') + ' lux']);
     if (t.tilt) r.rows.push(['Tilt error', t.tilt_ok[w] ? f(t.tilt[w], 1) + '° (+ = light above the cells)' : 'not used']);
-    if (t.yaw_ok) r.rows.push(['Own yaw', t.yaw_ok[w] ? 'yes (three or more sensors)' : 'no']);
-    if (!hFresh || !h.wing_light || h.wing_light.ok.length < 8) { if (!t.seen[w ? 'left' : 'right']) r.issues.push({lvl: 'bad', what: 'No whole pair reading on this wing.', fix: 'See its buses above.'}); return; }
+    if (t.yaw_ok) r.rows.push(['In the yaw', t.yaw_ok[w] ? 'yes' : 'NO: no sensor reading, pointing stops']);
+    if (!hFresh || !h.wing_light || h.wing_light.ok.length !== 4) { if (!t.seen[w ? 'left' : 'right']) r.issues.push({lvl: 'bad', what: 'This wing\'s sensors are not both reading.', fix: 'See its bus above.'}); return; }
     const wl = h.wing_light;
     let reading = 0;
-    for (let k = 0; k < 4; k++) {
-      const i = 4 * w + k, which = SENSORS[k] + (k & 1 ? ' (0x5C)' : ' (0x23)');
+    for (let k = 0; k < 2; k++) {
+      const i = 2 * w + k, which = SENSORS[k] + (k ? ' (0x5C)' : ' (0x23)');
       reading += wl.ok[i];
       r.rows.push([which, (wl.ok[i] ? 'reading' : 'NOT reading') + ` · raw ${wl.raw[i]} · gain ${f(wl.gain[i], 3)} · ${wl.err[i]} errors`]);
-      if (!wl.ok[i]) r.issues.push({lvl: 'warn', what: `${which} is not answering: it drops out of the estimate.`, fix: k & 1 ? 'Its ADDR pin must go to 3V3 (0x5C).' : 'Its ADDR pin must go to GND (0x23).'});
+      if (!wl.ok[i]) r.issues.push({lvl: 'warn', what: `${which} is not answering: this wing tracks on power, its other sensor still counts toward the yaw.`, fix: k ? 'Its ADDR pin must go to 3V3 (0x5C).' : 'Its ADDR pin must go to GND (0x23).'});
       else if (wl.raw[i] >= 65535) r.issues.push({lvl: 'warn', what: `${which} is saturated (65535 counts).`, fix: 'Too bright: lower WING_BH_MTREG in config.h.'});
       const er = perSec(x => x.wing_light.err[i]);
       if (er > 2) r.issues.push({lvl: 'warn', what: `${which}: ${er.toFixed(1)} failed reads a second.`, fix: 'Loose hinge wire, or slow edges: add 4.7k pull-ups.'});
-      if (wl.gain[i] < 0.8 || wl.gain[i] > 1.25) r.issues.push({lvl: 'info', what: `${which}'s gain is ${f(wl.gain[i], 2)}.`, fix: 'More than a BH1750\'s usual ±20 %: dirt, a shadow, or a sensor not flush in the strip.'});
+      if (wl.gain[i] < 0.8 || wl.gain[i] > 1.25) r.issues.push({lvl: 'info', what: `${which}'s gain is ${f(wl.gain[i], 2)}.`, fix: 'More than a BH1750\'s usual ±20 %: dirt, a shadow, or a sensor not seated flat.'});
     }
-    if (reading < 2) r.issues.push({lvl: 'bad', what: `Only ${reading} of 4 sensors read: this wing can't aim on its own and tracks on power.`, fix: 'See its buses above.'});
-    for (const p of [0, 1]) {
-      const win = recentTele(10000).filter(x => x.wlux && x.wlux.length >= 8), i = 4 * w + 2 * p;
-      if (wl.ok[i] && wl.ok[i + 1] && win.length > 40 && win.slice(-20).every(x => x.wlux[i] === x.wlux[i + 1] && x.wlux[i] > 0))
-        r.issues.push({lvl: 'warn', what: `${p ? 'Outer' : 'Inner'} upper and lower give exactly the same number every time.`, fix: 'One chip may be answering for both: check the ADDR pins (upper GND, lower 3V3).'});
-    }
-    r.action = ['Equalise gains (paper over the strips)', 'cal gains'];
+    if (reading === 0) r.issues.push({lvl: 'bad', what: 'Neither sensor reads: no yaw, pointing stops.', fix: 'See its bus above.'});
+    const win = recentTele(10000).filter(x => x.wlux && x.wlux.length === 4), i = 2 * w;
+    if (wl.ok[i] && wl.ok[i + 1] && win.length > 40 && win.slice(-20).every(x => x.wlux[i] === x.wlux[i + 1] && x.wlux[i] > 0))
+      r.issues.push({lvl: 'warn', what: 'Upper and lower give exactly the same number every time.', fix: 'One chip may be answering for both: check the ADDR pins (upper GND, lower 3V3).'});
+    r.action = ['Equalise gains (paper over the wing tips)', 'cal gains'];
   };
-  part('right', 'Right wing light sensors (BH1750 ×4)', 'Strip at the tip: UI, DI on GP18/19 · UO, DO on GP22/GP7', [/^light\.right_/, /^cal\.wing_gains$/, /^cal\.lights$/],
-    ['Not answering (ADDR pin, wiring): drops out', 'Saturated (lower WING_BH_MTREG)', 'Upper and lower identical (address clash)', 'Gain far from 1', 'Read errors'], wingLight(0));
-  part('left', 'Left wing light sensors (BH1750 ×4)', 'Strip at the tip: UI, DI on GP16/17 · UO, DO on GP20/21', [/^light\.left_/, /^cal\.wing_gains$/],
-    ['Not answering (ADDR pin, wiring): drops out', 'Saturated (lower WING_BH_MTREG)', 'Upper and lower identical (address clash)', 'Gain far from 1', 'Read errors'], wingLight(1));
+  part('right', 'Right wing light sensors (BH1750 ×2)', 'Software I2C GP18/GP19 · 0x23 upper, 0x5C lower · each read at 50 Hz', [/^light\.right_/, /^cal\.wing_gains$/, /^cal\.lights$/],
+    ['Not answering (ADDR pin, wiring): the wing tracks on power', 'Saturated (lower WING_BH_MTREG)', 'Upper and lower identical (address clash)', 'Gain far from 1 (matters for the yaw)', 'Read errors'], wingLight(0));
+  part('left', 'Left wing light sensors (BH1750 ×2)', 'Software I2C GP16/GP17 · 0x23 upper, 0x5C lower · each read at 50 Hz', [/^light\.left_/, /^cal\.wing_gains$/],
+    ['Not answering (ADDR pin, wiring): the wing tracks on power', 'Saturated (lower WING_BH_MTREG)', 'Upper and lower identical (address clash)', 'Gain far from 1 (matters for the yaw)', 'Read errors'], wingLight(1));
   part('rear', 'Rear light (BH1750)', 'I2C0 0x23 · J6', [/^light\.rear$/, /^i2c0\.23$/],
     ['Not answering', 'Saturated at 54 612 lux (raw 65535)', 'Reads 0 while the others see light', 'Stuck value', 'Read errors'], light('rear', 2, 'rear', '0x23', 0, 'J6'));
 
@@ -1068,13 +1065,13 @@ function judgeAll() {
     if (t.fault === 'rotor did not move') r.issues.push({lvl: 'warn', what: 'Line-up could not move the rotor: is the pack plugged in?', fix: 'This build can\'t tell a missing pack from a broken motor.'});
   });
 
-  part('solar', 'Solar panels (wings)', 'GP27 right · GP28 left · into 47 Ω · Pico ADC 3.3 V', [/^adc$/, /^adc\.wing/],
+  part('solar', 'Solar panels (wings)', 'GP27 right · GP28 left · 4 cells 2S2P into 22 Ω · Pico ADC 3.3 V', [/^adc$/, /^adc\.wing/],
     ['Switched off in this build (SOLAR_SENSE 0)', 'At the ADC\'s 3.3 V top (clipped)', 'No voltage in bright light (panel or load unplugged)', 'One panel far below the other'], r => {
     if (!need(r)) return;
     if (!t.solar) { r.lvl = 'off'; r.say = 'Reading switched off'; r.rows.push(['Reading', 'off (SOLAR_SENSE 0)']); r.action = ['Read them now', 'solar on']; return; }
     r.action = ['Stop reading', 'solar off'];
     r.rows.push(['Right', f(t.wing_mv[0], 1) + ' mV · ' + f(t.wing_uw[0]) + ' µW'], ['Left', f(t.wing_mv[1], 1) + ' mV · ' + f(t.wing_uw[1]) + ' µW']);
-    if (hFresh) [0, 1].forEach(i => { if (h.wing_clip[i]) r.issues.push({lvl: 'warn', what: `${['Right', 'Left'][i]} panel at the ADC's top: clipped.`, fix: 'More than 3.3 V: the 47 Ω load is missing, or add a divider.'}); });
+    if (hFresh) [0, 1].forEach(i => { if (h.wing_clip[i]) r.issues.push({lvl: 'warn', what: `${['Right', 'Left'][i]} panel at the ADC's top: clipped.`, fix: 'More than 3.3 V: the 22 Ω load is missing, or add a divider.'}); });
     const bright = Math.max(...t.lux) > 1000;
     [0, 1].forEach(i => { if (bright && t.wing_mv[i] < 2) r.issues.push({lvl: 'warn', what: `${['Right', 'Left'][i]} panel reads nothing in bright light.`, fix: 'Panel unplugged, a broken wire, or the wing turned away.'}); });
     const [a, b] = t.wing_uw; if (bright && Math.max(a, b) > 50 && Math.min(a, b) < 0.2 * Math.max(a, b)) r.issues.push({lvl: 'warn', what: 'One panel makes under a fifth of the other.', fix: 'Shaded, angled away, or a cracked cell.'});

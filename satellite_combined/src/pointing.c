@@ -16,7 +16,7 @@
 
 sun_geom_t sun_geometry(float tilt_deg, float cant_deg, float dark_lux, float wing_dark_lux) {
     float t = tilt_deg * PI_F / 180.0f, c = cant_deg * PI_F / 180.0f;
-    sun_geom_t g = {tanf(t), tanf(c), cosf(t), sinf(t), cosf(c), sinf(c), dark_lux, wing_dark_lux};
+    sun_geom_t g = {tanf(t), cosf(c) * cosf(t), sinf(c), 1.0f, dark_lux, wing_dark_lux};
     return g;
 }
 
@@ -26,63 +26,6 @@ static float maxf(float a, float b) {
 
 static float minf(float a, float b) {
     return a < b ? a : b;
-}
-
-// In the wing's own frame (f, e, o)
-static void wing_normal(const sun_geom_t *g, int s, float n[3]) {
-    float up = (s & 1) ? -1.0f : 1.0f, out = (s >> 1) ? 1.0f : -1.0f;
-    n[0] = g->cc * g->ct;
-    n[1] = up * g->cc * g->st;
-    n[2] = out * g->sc;
-}
-
-// Wing frame to body frame: f = (cos a, 0, sin a), e = (-sin a, 0, cos a), o = (0, +-1, 0) (left wing's tip is +y)
-static void to_body(int wing, float angle, const float v[3], float b[3]) {
-    float ca = cosf(angle), sa = sinf(angle), out = wing ? 1.0f : -1.0f;
-    b[0] = ca * v[0] - sa * v[1];
-    b[1] = out * v[2];
-    b[2] = sa * v[0] + ca * v[1];
-}
-
-void sun_sensor_normal(const sun_geom_t *g, int wing, int s, float angle, float n[3]) {
-    float w[3];
-    wing_normal(g, s, w);
-    to_body(wing, angle, w, n);
-}
-
-// Least squares for v from readings r_i = n_i . v: solve (sum n n^T) v = sum n r. False if the normals don't span
-// all three directions well enough (fewer than three, or all in one plane).
-typedef struct {
-    float m[3][3], b[3];
-    int n;
-} fit_t;
-
-static void fit_add(fit_t *f, const float n[3], float r) {
-    for (int i = 0; i < 3; i++) {
-        for (int j = 0; j < 3; j++) f->m[i][j] += n[i] * n[j];
-        f->b[i] += n[i] * r;
-    }
-    f->n++;
-}
-
-static float det3(float m[3][3]) {
-    return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
-           m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-}
-
-static bool fit_solve(fit_t *f, float v[3]) {
-    if (f->n < 3) return false;
-    float d = det3(f->m), tr = (f->m[0][0] + f->m[1][1] + f->m[2][2]) / 3.0f;
-    // Eight sensors at 20/15 degrees give det / (trace/3)^3 near 0.15; three from different corners near 0.02;
-    // a plane of normals gives 0
-    if (tr <= 0.0f || d < 0.005f * tr * tr * tr) return false;
-    for (int k = 0; k < 3; k++) { // Cramer's rule
-        float mk[3][3];
-        for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++) mk[i][j] = j == k ? f->b[i] : f->m[i][j];
-        v[k] = det3(mk) / d;
-    }
-    return true;
 }
 
 sun_t sun_estimate(const wing_light_t *right, const wing_light_t *left, float rear, const sun_geom_t *g) {
@@ -97,60 +40,71 @@ sun_t sun_estimate(const wing_light_t *right, const wing_light_t *left, float re
             }
     if (maxf(front, rear) < g->dark_lux) return s;
 
-    // Sensors past their own horizon read only room light and would pull the fit: leave out any under 3 % of the
-    // brightest, unless that leaves too few
-    float top = front - room, cut = 0.03f * top;
-    fit_t both = {0}, both_all = {0};
-    float yaw_x = 0.0f, yaw_y = 0.0f, rough[3] = {0, 0, 0};
+    // Each wing's sum S = U + D and difference V = U - D, room light taken off. A wing down to one sensor: taken as
+    // aimed at the light (it tracks on power), so S = twice that sensor and V = 0.
+    float sum[2] = {0.0f, 0.0f}, dif[2] = {0.0f, 0.0f};
+    bool both[2] = {false, false};
     for (int k = 0; k < 2; k++) {
-        fit_t own = {0}, own_all = {0};
-        float sum = 0.0f;
-        for (int i = 0; i < SUN_N; i++) {
-            if (!w[k]->ok[i]) continue;
-            float r = w[k]->lux[i] - room, n[3], nb[3];
-            wing_normal(g, i, n);
-            to_body(k, w[k]->angle, n, nb);
-            sum += r;
-            for (int j = 0; j < 3; j++) rough[j] += r * nb[j];
-            fit_add(&own_all, n, r);
-            fit_add(&both_all, nb, r);
-            if (r > cut) {
-                fit_add(&own, n, r);
-                fit_add(&both, nb, r);
-            }
-        }
-        float v[3];
-        bool solved = fit_solve(&own, v) || fit_solve(&own_all, v);
-        bool lit = sum >= g->wing_dark_lux;
-        if (solved) {
-            if (v[0] <= 0.0f) continue; // the light is behind this wing's face
-            s.tilt[k] = atan2f(v[1], v[0]);
-            s.tilt_ok[k] = lit;
-            float b[3];
-            to_body(k, w[k]->angle, v, b);
-            s.yaw_ok[k] = true;
-            float len = sqrtf(b[0] * b[0] + b[1] * b[1]);
-            if (len > 0.0f) { // weighted by how much light the wing sees
-                yaw_x += sum * b[0] / len;
-                yaw_y += sum * b[1] / len;
-            }
+        bool ou = w[k]->ok[SUN_UPPER], od = w[k]->ok[SUN_LOWER];
+        float u = ou ? maxf(w[k]->lux[SUN_UPPER] - room, 0.0f) : 0.0f;
+        float d = od ? maxf(w[k]->lux[SUN_LOWER] - room, 0.0f) : 0.0f;
+        both[k] = ou && od;
+        s.yaw_ok[k] = ou || od;
+        sum[k] = both[k] ? u + d : 2.0f * (u + d);
+        dif[k] = both[k] ? u - d : 0.0f;
+    }
+
+    float lit = sum[0] + sum[1];
+    if (rear > front) {
+        // Behind: only the sign is any use, and only if one wing clearly sees more of the light coming round (the
+        // outward cant lets a wing see to about 105 deg). Otherwise 0, which searches anticlockwise (a noisy sign
+        // would flip the search every tick)
+        s.view = SUN_BEHIND;
+        float diff = sum[1] - sum[0];
+        if (fabsf(diff) > maxf(g->wing_dark_lux, 0.2f * lit)) s.error = diff > 0.0f ? PI_F / 2 : -PI_F / 2;
+        return s;
+    }
+    if (lit < g->wing_dark_lux) {
+        // Room light only, or the bulb past about 105 deg to the side where no wing sensor sees it
+        s.view = SUN_NONE;
+        return s;
+    }
+    s.view = SUN_AHEAD;
+
+    // pointing.h: with y the light's sideways part (left +), P its part in the plane square to the hinge,
+    //     S_right = A P cos(tau_r) - B y,  S_left = A P cos(tau_l) + B y,  V = C P sin(tau)
+    // P is the same for both wings whatever their servo angles, which gives y in closed form.
+    float y = 0.0f;
+    bool yaw = s.yaw_ok[0] && s.yaw_ok[1];
+    if (yaw) {
+        if (sum[0] < g->wing_dark_lux || sum[1] < g->wing_dark_lux) {
+            // One wing sees nothing: the light is far round on the other wing's side (past the dim wing's horizon,
+            // where the cosine model no longer holds). Turn toward the lit side, as hard as the estimate allows
+            s.error = sum[1] > sum[0] ? PI_F / 2 : -PI_F / 2;
+            yaw = false;
         } else {
-            // One pair left (or a pair and a sensor too dim to fit): its (U - D) / (U + D) gives the tilt
-            for (int p = 1; p >= 0 && !s.tilt_ok[k]; p--) {
-                int u = p * 2, d = p * 2 + 1;
-                if (!w[k]->ok[u] || !w[k]->ok[d]) continue;
-                float ru = w[k]->lux[u] - room, rd = w[k]->lux[d] - room;
-                s.tilt[k] = atan2f(ru - rd, (ru + rd) * g->tilt_tan);
-                s.tilt_ok[k] = lit && ru + rd > 0.0f;
-            }
+            float k = (dif[0] * dif[0] - dif[1] * dif[1]) / (g->tilt_tan * g->tilt_tan);
+            y = (sum[1] - sum[0] - k / lit) / (4.0f * g->sc);
         }
     }
-    float v[3];
-    if (s.yaw_ok[0] || s.yaw_ok[1]) s.error = atan2f(yaw_y, yaw_x);
-    else if (fit_solve(&both, v) || fit_solve(&both_all, v)) s.error = atan2f(v[1], v[0]);
-    else s.error = atan2f(rough[1], rough[0]);
-    s.view = rear > front ? SUN_BEHIND : SUN_AHEAD;
-    if (s.view == SUN_BEHIND) s.tilt_ok[0] = s.tilt_ok[1] = false;
+    for (int k = 0; k < 2; k++) {
+        if (!both[k]) continue;
+        float lo = k ? y : -y; // the light's part toward this wing's tip
+        float face = sum[k] - 2.0f * g->sc * lo;
+        s.tilt_ok[k] = sum[k] >= g->wing_dark_lux;
+        if (s.tilt_ok[k]) s.tilt[k] = atan2f(dif[k], face * g->tilt_tan);
+    }
+    if (yaw) {
+        // P from whichever wing has both sensors (the mean if both); a wing on one sensor is taken as aimed
+        float p = 0.0f;
+        int n = 0;
+        for (int k = 0; k < 2; k++) {
+            float lo = k ? y : -y, f = (sum[k] - 2.0f * g->sc * lo) / (2.0f * g->cc_ct),
+                  e = both[k] ? dif[k] / (2.0f * g->cc_ct * g->tilt_tan) : 0.0f;
+            p += sqrtf(f * f + e * e), n++;
+        }
+        s.error = atan2f(g->yaw_gain * y, p / (float)n);
+    }
     return s;
 }
 

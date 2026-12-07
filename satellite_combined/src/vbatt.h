@@ -1,7 +1,7 @@
 // The virtual battery: the solar wings "charge" a pretend battery, so the satellite has an energy story to show. No
 // hardware in here, so the laptop tests can run it. AI-written, see README.md.
 //
-// Each wing's cells push current through their 47 ohm load; the power that makes is V^2 / R, read every control step
+// Each wing's four cells (2S2P) push current through their 22 ohm load; the power that makes is V^2 / R, read every control step
 // from the wing voltages (sensors.c). That power goes into the virtual battery, a constant bus load comes out, and the
 // charge stays between empty and full. The real 3S pack is separate and is read by the divider on GP26.
 #pragma once

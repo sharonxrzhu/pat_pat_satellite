@@ -15,18 +15,13 @@
 // I2C1 (core 1): only the wheel AS5600 under the motor. (v1's two front "ear" BH1750s are gone in v2)
 #define PIN_SDA1 10
 #define PIN_SCL1 11
-// v2: four BH1750 (GY-302) in a strip at each wing tip, a 4-quadrant coarse sun sensor: upper-inner, lower-inner,
-// upper-outer, lower-outer. Four software I2C buses (core 0, bit-banged, 100 kHz), each carrying one inner or one
-// outer pair (upper at 0x23, lower at 0x5C). Pull-ups: the GY-302 boards' own (each has them); if the edges are slow
-// on a scope, add 4.7k from SDA and SCL to 3V3. This uses every free GPIO: none left.
-#define PIN_WING_LEFT_INNER_SDA 16
-#define PIN_WING_LEFT_INNER_SCL 17
-#define PIN_WING_LEFT_OUTER_SDA 20
-#define PIN_WING_LEFT_OUTER_SCL 21
-#define PIN_WING_RIGHT_INNER_SDA 18
-#define PIN_WING_RIGHT_INNER_SCL 19
-#define PIN_WING_RIGHT_OUTER_SDA 22
-#define PIN_WING_RIGHT_OUTER_SCL 7
+// v2: two BH1750 (GY-302) at each wing tip, upper (0x23) and lower (0x5C), each wing on its own software I2C bus
+// (core 0, bit-banged, 100 kHz). Pull-ups: the GY-302 boards' own (each has them); if the edges are slow on a scope,
+// add 4.7k from SDA and SCL to 3V3. Free pins after this: GP7, GP20, GP21, GP22 (the eight-sensor draft's outer pairs).
+#define PIN_WING_LEFT_SDA 16
+#define PIN_WING_LEFT_SCL 17
+#define PIN_WING_RIGHT_SDA 18
+#define PIN_WING_RIGHT_SCL 19
 #define WING_I2C_HZ 100000
 // SimpleFOC Mini
 #define PIN_IN1 2
@@ -83,7 +78,7 @@
 #define ADDR_QMC5883L 0x0D
 #define ADDR_HMC5883L 0x1E
 #define ADDR_QMC5883P 0x2C
-// Wing light sensors, the same two addresses on each of the four wing buses
+// Wing light sensors, the same two addresses on each wing's bus
 #define ADDR_BH_WING_UPPER 0x23 // ADDR pin low: the sensor tilted toward the wing's upper edge
 #define ADDR_BH_WING_LOWER 0x5C // ADDR pin high: tilted toward the lower edge
 // BH1750 measurement time, 31..254 (datasheet default 69). Lower reads brighter light before it saturates at 65535
@@ -97,9 +92,6 @@
 // -1 if that wing's upper and lower sensors (0x23 / 0x5C) went on the other way round. NOT checked on hardware yet
 #define WING_TILT_SIGN_RIGHT 1.0f
 #define WING_TILT_SIGN_LEFT 1.0f
-// v2: +1 if the inner pair of each wing really is on the bus named INNER above. -1 if the inner and outer plugs went on
-// the other way round (all four wings' pairs swapped alike). NOT checked on hardware yet
-#define WING_INNER_SIGN 1.0f
 // v2: these three are the defaults. `cal` measures them (gyro against the bottom compass, wheel against the body's
 // reaction) and saves them to flash; at power-on the saved ones replace these (calib.c). `cal show` prints both.
 #define GYRO_SIGN_DEFAULT -1.0f // +1 if turning the satellite anticlockwise from above reads positive. Measured
@@ -165,7 +157,7 @@ extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
 #define REMOTE_IDLE_STOP_MS 30000
 
 // --- Satellite. ASSUMED: from the CAD and the simulator -------------------------------------------
-#define BODY_INERTIA 5.27e-3f // v2 CAD: about the axle, turning mass ~1029 g. Measure it with `id inertia`
+#define BODY_INERTIA 5.40e-3f // v2 CAD: about the axle, turning mass ~1047 g. Measure it with `id inertia`
 #define WHEEL_INERTIA 1.71e-4f
 
 // --- Sun pointing. Tuned against the simulated plant, not hardware --------------------------------
@@ -179,13 +171,16 @@ extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
 #define LOCK_LEAVE_DEG 3.0f    // drifted away: correct again
 #define BLEED_RATE 20.0f       // rad/s^2, top speed for slowing the wheel against bearing friction
 #define DARK_LUX 80.0f         // ASSUMED: below this on every sensor there is no sun
-// v2 wing light sensors: the sensor strip at each wing tip (see pointing.h for the maths)
-#define HEAD_TILT_DEG 20.0f  // each normal tilted this far from the wing's face about the hinge: upper sensors toward
-                             // the wing's upper edge, lower sensors toward its lower edge
-#define HEAD_CANT_DEG 15.0f  // and this far about the wing's own vertical axis: outer sensors toward the wing tip,
-                             // inner sensors toward the body
-#define WING_SENSOR_DARK_LUX 40.0f // ASSUMED: a wing's sensors (room light off) must add up to this to aim on them
-#define WING_GAIN_MIN 0.5f   // `cal` equalises the eight sensors under even light; a gain outside these is refused
+// v2 wing light sensors: two at each wing tip (see pointing.h for the maths)
+#define HEAD_TILT_DEG 20.0f  // each normal tilted this far from the wing's face about the hinge: upper sensor toward
+                             // the wing's upper edge, lower sensor toward its lower edge
+#define HEAD_CANT_DEG 15.0f  // and both canted this far outward, toward their own wing tip: the left wing sees more of
+                             // a light on the left at any distance, which gives the yaw
+#define WING_YAW_GAIN 1.0f   // `set yaw_gain`: 1 is exact for a far light. A bulb close up reads the error bigger (host
+                             // model, bulb 600 mm away: about 3x near zero), which turns faster; ASSUMED fine as it is.
+                             // Lower it if the body overshoots under the real bulb
+#define WING_SENSOR_DARK_LUX 40.0f // ASSUMED: a wing's two sensors (room light off) must add up to this to aim on them
+#define WING_GAIN_MIN 0.5f   // `cal` equalises the four sensors under even light; a gain outside these is refused
 #define WING_GAIN_MAX 2.0f   // (a covered or dirty sensor, or light that is not even)
 #define WING_GAIN_AUTO_SPREAD 0.25f // plain `cal` (light not known to be even) takes gains only within +-25 %, about
                                     // the BH1750's own +-20 % sensitivity spread
@@ -207,8 +202,9 @@ extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
 
 // --- Virtual battery (vbatt.c): the wings' power charges a pretend battery, shown top right of the right eye -------
 // ASSUMED, to be tuned under the bulb. The brief suggested 0.1 Wh, but two wings under a halogen bulb make tens of mW
-// at most (2 V across 47 ohm is 85 mW in full sun), so 0.1 Wh would take hours to fill. 2 mWh (7.2 J) fills in about
-// 4 minutes at 30 mW and drains from full in an hour with the bulb off. `set vbatt_cap_j` and `set vbatt_load_w` change
+// at most (2 V across 22 ohm is 180 mW a wing in full sun), so 0.1 Wh would take hours to fill. 2 mWh (7.2 J) fills
+// in about 4 minutes at 30 mW, 2 minutes at 60 mW (what the 2S2P wings should give where 2S gave 30), and drains from
+// full in an hour with the bulb off. `set vbatt_cap_j` and `set vbatt_load_w` change
 // them live; `vbatt <pct>` sets the charge.
 #define VBATT_CAPACITY_J 7.2f
 #define VBATT_LOAD_W 0.002f      // modelled constant bus load
@@ -218,16 +214,19 @@ extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
 #define VBATT_ON_SCREEN 1        // draw the gauge over the face (`hud on|off`)
 
 // --- Solar wings ------------------------------------------------------------------------------------
-// Each wing's two cells are in series (inner + to outer -) across a 47 ohm load, so the dimmer cell sets the current
-// (about 2 V at most in full sun, under the Pico ADC's 3.3 V full scale). The Pico reads the load's voltage through a 10k guard:
-// right wing on GP27, left wing on GP28 (GP26 is the battery). Power is V squared over the load.
+// Each wing's four AM-5412 cells are wired 2S2P (two series strings of two, the strings in parallel) across a 22 ohm
+// load: the voltage stays where two in series put it (about 2 V at most in full sun, under the Pico ADC's 3.3 V full
+// scale) while the current doubles. In each string the dimmer cell sets that string's current. Twice the current into
+// a bit under half the old 47 ohm reads about the volts two cells on 47 ohm did, at about twice the power. The Pico
+// reads the load's voltage through a 10k guard: right wing on GP27, left wing on GP28 (GP26 is the battery). Power is
+// V squared over the load (up to 2^2 / 22 = 0.18 W a wing: a 1/2 W resistor).
 // SOLAR_SENSE 1 (v2): both wings are wired and read from power-up. 0: the wing voltages are not read (GP27/GP28 left
 // alone, both read as 0) until `solar on`; the virtual battery then gets nothing, and the wings' power fallback is off.
 // `wing r|l <deg>` works either way.
 #ifndef SOLAR_SENSE // test/build_switches.sh builds both settings of each switch
 #define SOLAR_SENSE 1
 #endif
-#define WING_LOAD_OHMS 47.0f
+#define WING_LOAD_OHMS 22.0f
 #define SERVO_HZ 50
 #define SERVO_CENTER_US 1500.0f   // ASSUMED: wing flat, as in the CAD. Check with `wing r 0`
 #define SERVO_US_PER_DEG 10.0f    // ASSUMED: MG90S, about 900 us per 90 degrees. Check with `wing r 45`
@@ -240,7 +239,8 @@ extern float cal_gyro_sign, cal_gyro_scale, cal_wheel_sign;
 #define WING_START_STEP_DEG 6.0f
 #define WING_MIN_STEP_DEG 1.0f
 #define WING_MAX_STEP_DEG 12.0f
-#define WING_DARK_UW 5.0f         // ASSUMED: about 0.3 mA into 47 ohm. Set it above the room with the bulb off
+#define WING_DARK_UW 10.0f        // ASSUMED: about 0.7 mA into 22 ohm (room light makes twice the power with 2S2P
+                                  // than with two cells). Set it above the room with the bulb off
 #define WING_NOISE 0.01f          // changes under 1 % count as no change
 // v2: aiming each wing on its own two light sensors (the main way; the stepping above is the fallback)
 #define WING_AIM_GAIN 0.6f        // fraction of the measured tilt error corrected each period
