@@ -32,6 +32,12 @@ bool ctl_link_ok(const ctl_t *c, uint64_t now) {
 }
 
 pp_result_t ctl_apply(ctl_t *c, const pp_cmd_msg_t *m, uint64_t now) {
+    // 0. STOP from anyone: a second remote or pp_send.py must be able to stop the satellite even while another
+    //    session owns it. It changes no ownership and needs no sequence check (stopping twice is harmless).
+    if (m->cmd == CMD_STOP && c->owner != 0 && m->session != c->owner && now - c->last_rx_us <= PP_OWNER_RELEASE_US) {
+        go(c, c->fault ? MODE_SAFE : MODE_IDLE, 0, now);
+        return RES_OK;
+    }
     // 1. Ownership: first remote to talk owns the satellite. A different session
     //    can take over only after the owner has been silent for 2 s (e.g. the
     //    remote rebooted). Never silently steal an active session.

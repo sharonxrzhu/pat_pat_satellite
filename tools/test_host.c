@@ -100,6 +100,10 @@ int main(void) {
     // another remote can't steal an active session...
     k = cmd(CMD_SET_RATE, 0x9999, 1, 1000);
     CHECK(ctl_apply(&c, &k, now + 100000) == RES_NOT_OWNER);
+    // ...but anyone's STOP stops it, without taking ownership
+    { uint32_t owner = c.owner; k = cmd(CMD_AUTO, owner, q++, 0); ctl_apply(&c, &k, now + 100000);
+      k = cmd(CMD_STOP, 0x9999, 7, 0);
+      CHECK(ctl_apply(&c, &k, now + 150000) == RES_OK && c.mode == MODE_IDLE && c.owner == owner); }
     // ...but can take over after the owner is silent for 2 s, starting IDLE
     k = cmd(CMD_HEARTBEAT, 0x9999, 1, 0);
     CHECK(ctl_apply(&c, &k, now + 2500000) == RES_OK && c.owner == 0x9999 && c.mode == MODE_IDLE);

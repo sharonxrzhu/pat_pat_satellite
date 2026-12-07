@@ -50,7 +50,8 @@
 #define INVERT_X      0       // set 1 if pushing right turns the satellite left
 #define DEADZONE      0.10f   // stick: fraction of travel ignored around centre
 #define TRIG_DEADZONE 0.08f   // triggers: ignore light resting pressure
-#define EVENT_TRIES   5       // one-shot commands resent until ACKed, max 5 times
+#define EVENT_TRIES   5       // one-shot commands resent until ACKed, max 5 times...
+#define STOP_TRIES    200     // ...but STOP keeps going until ACKed, about 10 s, so a Wi-Fi gap can't eat it
 
 // ------------------------------------------------------------------ input state
 static gamepad_t pad;                  // latest controller snapshot
@@ -176,7 +177,7 @@ static PT_THREAD(thread_tx(struct pt *pt)) {
     while (1) {
         uint32_t e = pressed_evt;
         pressed_evt = 0;
-        if (e & GP_B)      { queue_event(CMD_STOP); manual_active = false; }   // STOP first: it wins
+        if (e & GP_B)      { queue_event(CMD_STOP); manual_active = false; bench_left = 0; } // STOP first: it wins, ends the bench test
         if (e & GP_Y)      queue_event(CMD_AUTO);
         if (e & GP_A)      queue_event(CMD_DANCE);
         if (e & GP_DLEFT)  queue_event(CMD_LEFT);
@@ -195,8 +196,9 @@ static PT_THREAD(thread_tx(struct pt *pt)) {
                 // one-shot command: resend (new seq each time) until ACKed
                 send_cmd(ev.cmd, 0);
                 ev.last_seq = seq;
-                if (++ev.tries >= EVENT_TRIES) {
-                    if (ev.active) printf("%s: no ACK after %d tries\n", pp_cmd_name(ev.cmd), EVENT_TRIES);
+                int max_tries = ev.cmd == CMD_STOP ? STOP_TRIES : EVENT_TRIES;
+                if (++ev.tries >= max_tries) {
+                    if (ev.active) printf("%s: no ACK after %d tries\n", pp_cmd_name(ev.cmd), max_tries);
                     ev.active = false;
                 }
             } else if (x != 0.0f) {
