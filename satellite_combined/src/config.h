@@ -78,6 +78,17 @@
 #define VBAT_DIVIDER (122.0f / 22.0f) // 100k over 22k
 #define VBAT_CUTOFF (3.3f * BATTERY_CELLS)
 #define VBAT_PRESENT 5.0f  // under this there is no battery, only USB
+// [combined] No 100k/22k divider fitted for now (ADS1115 A0 left open). With 0 the
+// firmware does not read the battery: the motor runs without a battery reading, and
+// the tired face comes from use instead. Set to 1 when the divider goes back on.
+#define VBAT_SENSE 0
+// [combined] Tiredness while VBAT_SENSE is 0: 0 fresh .. 100 worn out
+#define TIRED_PER_PAT 5.0f    // each pat: tired after about 16 pats
+#define TIRED_PER_RUN_S 1.0f  // per second the wheel runs: tired after about 80 s of turning
+#define REST_AFTER_MS 5000    // resting starts after this long with no pats and the wheel off
+#define REST_PER_S 2.0f       // then it recovers: tired to normal in about 20 s
+#define TIRED_ON 80.0f        // tired face from here up
+#define TIRED_OFF 40.0f       // normal face again once rested down to here
 
 // --- Satellite. ASSUMED: from the CAD and the simulator -------------------------------------------
 #define BODY_INERTIA 1.24e-3f

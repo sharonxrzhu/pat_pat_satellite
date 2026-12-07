@@ -152,7 +152,8 @@ static void test_adc(const selftest_ctx_t *ctx) {
     }
     result("adc", "PASS", "ADS1115 converting");
     float v = sensors.battery_ok ? sensors.vbat : 0.0f;
-    if (v < VBAT_PRESENT) result("adc.battery", "WARN", "%.2f V: no battery, running on USB (or J1 pin 3 open)", v);
+    if (!VBAT_SENSE) result("adc.battery", "WARN", "not read: no divider fitted (VBAT_SENSE 0), watch the DROK display"); // [combined]
+    else if (v < VBAT_PRESENT) result("adc.battery", "WARN", "%.2f V: no battery, running on USB (or J1 pin 3 open)", v);
     else if (v < VBAT_CUTOFF) result("adc.battery", "FAIL", "%.2f V: under the %.1f V cutoff, charge it", v, VBAT_CUTOFF);
     else result("adc.battery", "PASS", "%.2f V (%d cells, %.2f V each)", v, BATTERY_CELLS, v / BATTERY_CELLS);
     judge_wing("adc.wing_right", "A1", sensors.wing_right_mv, sensors.wing_right_uw, sensors.wing_right_range,

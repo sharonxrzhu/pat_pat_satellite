@@ -47,6 +47,8 @@ static int mood_override = -1;  // `mood happy` holds one mood for a look; -1 pi
 static int screen_period_ms = 0; // `screen on`: send each frame to the ground station this often (0: off)
 static int low_battery_ticks = 0;
 static bool low_battery = false;
+static float tiredness = 0.0f; // [combined] 0..100, from pats and wheel running (VBAT_SENSE 0)
+static bool tired = false;     // [combined] showing the tired face
 static int beep_ticks = 0; // buzzer stays on while this counts down, one per control tick
 // [combined]
 static drive_t drive;            // stick -> wheel speed (Nina's rate loop, ours/drive.c)
@@ -82,6 +84,9 @@ static float battery_volts(void) {
 
 // Motor needs the battery: USB alone powers the Pico but not the driver.
 static bool battery_ready(void) {
+#if !VBAT_SENSE
+    return true; // [combined] no divider fitted: the battery cannot be read, so don't gate on it
+#endif
     if (battery_volts() >= VBAT_PRESENT && !low_battery) return true;
     printf("refused: no battery reading above %.1f V (now %.2f V)\n", VBAT_PRESENT, battery_volts());
     return false;
@@ -128,7 +133,11 @@ static void print_status(void) {
     printf("sun error %.1f deg, gyro %.3f rad/s, wheel %.0f rpm (asked %.0f)\n", point.sun.error * RAD_TO_DEG,
            sensors.gyro * GYRO_SIGN, motor.speed * RAD_TO_RPM, motor.target * RAD_TO_RPM);
     printf("light left %.0f right %.0f rear %.0f lux\n", motor.lux_left, motor.lux_right, sensors.lux_rear);
+#if VBAT_SENSE
     printf("battery %.2f V\n", battery_volts());
+#else
+    printf("battery not read (no divider, VBAT_SENSE 0), tiredness %.0f%%%s\n", tiredness, tired ? ", tired" : ""); // [combined]
+#endif
     printf("body angle %.1f deg on the stand, bottom encoder %s\n", sensors.body_angle * RAD_TO_DEG,
            !sensors.body_ok ? "not answering" : sensors.body_magnet ? "sees the magnet" : "answers, no magnet");
     printf("wing right %.2f mV (%.0f uW) at %.0f deg, %s, range %.3f V%s\n", sensors.wing_right_mv,
@@ -236,7 +245,7 @@ static void run_command(char *line) {
             selftest_list();
         } else {
             selftest_ctx_t ctx = {.idle = mode == MODE_IDLE, .wings_limp = !servos_live[0] && !servos_live[1],
-                                  .vbat = battery_volts()};
+                                  .vbat = VBAT_SENSE ? battery_volts() : VBAT_NOMINAL}; // [combined] no divider: assume the pack is on
             selftest_run(arg, &ctx);
         }
     } else if (!strcmp(word, "wifi")) {
@@ -282,7 +291,34 @@ static void read_serial(void) {
     }
 }
 
+// [combined] With no divider, tiredness stands in for the low battery: pats and the
+// wheel running make the satellite tired, and resting brings it back.
+static void tiredness_step(void) {
+    static uint32_t last_pats, last_busy;
+    uint32_t ms = to_ms_since_boot(get_absolute_time());
+    uint32_t pats = face_pat_count();
+    bool busy = motor.state == MOTOR_RUN;
+    if (pats != last_pats) {
+        tiredness += TIRED_PER_PAT * (float)(pats - last_pats);
+        last_pats = pats;
+        last_busy = ms;
+    }
+    if (busy) {
+        tiredness += TIRED_PER_RUN_S / POINT_HZ;
+        last_busy = ms;
+    } else if (ms - last_busy > REST_AFTER_MS) {
+        tiredness -= REST_PER_S / POINT_HZ;
+    }
+    tiredness = clampf(tiredness, 0.0f, 100.0f);
+    if (!tired && tiredness >= TIRED_ON) { tired = true; printf("tired (%.0f%%): needs a rest\n", tiredness); }
+    if (tired && tiredness <= TIRED_OFF) { tired = false; printf("rested\n"); }
+}
+
 static void check_battery(void) {
+#if !VBAT_SENSE
+    tiredness_step(); // [combined]
+    return;
+#endif
     float v = battery_volts();
     // Below VBAT_PRESENT there is simply no pack connected, which is fine on the bench
     bool low = v >= VBAT_PRESENT && v < VBAT_CUTOFF;
@@ -338,12 +374,14 @@ static void remote_step(uint32_t ms) {
     float err = -point.sun.error / 0.8f * 100.0f; // ours: + = clockwise
     float v = battery_volts();
     rl_facts_t f = {
-        .fault = motor.state == MOTOR_FAULT && v >= VBAT_PRESENT,
+        .fault = motor.state == MOTOR_FAULT && (!VBAT_SENSE || v >= VBAT_PRESENT), // [combined]
         .patted = face_patted_recently(ms),
         .sun = sun,
         .sun_err_pct = (int8_t)clampf(err, -100.0f, 100.0f),
         .light_pct = (uint8_t)clampf(log10f(1.0f + lux) * 100.0f / 4.7f, 0.0f, 100.0f),
-        .energy = v < VBAT_PRESENT ? 100 : (uint8_t)clampf((v - VBAT_CUTOFF) / (VBAT_NOMINAL + 0.5f * BATTERY_CELLS - VBAT_CUTOFF) * 100.0f, 0.0f, 100.0f),
+        // [combined] no divider: energy is the tiredness, so the face's tired eyes (energy < 20) follow it
+        .energy = !VBAT_SENSE ? (tired ? 0 : (uint8_t)clampf(100.0f - tiredness, 20.0f, 100.0f)) :
+                  v < VBAT_PRESENT ? 100 : (uint8_t)clampf((v - VBAT_CUTOFF) / (VBAT_NOMINAL + 0.5f * BATTERY_CELLS - VBAT_CUTOFF) * 100.0f, 0.0f, 100.0f),
         .measured_rate_cdps = (int16_t)clampf(-sensors.gyro * GYRO_SIGN * RAD_TO_DEG * 100.0f, -32000.0f, 32000.0f),
     };
     remote_link_tick(&f);
@@ -403,7 +441,7 @@ static mood_t choose_mood(uint32_t ms) {
 
     if (mood_override >= 0) return (mood_t)mood_override;
     if (motor.state == MOTOR_FAULT) return MOOD_FAULT;
-    if (low_battery) return MOOD_TIRED;
+    if (low_battery || tired) return MOOD_TIRED; // [combined] tired from use when there is no divider
     if (fabsf(motor.speed) * RAD_TO_RPM > STARTLED_RPM) return MOOD_STARTLED;
     if (mode == MODE_IDLE) return MOOD_IDLE;
     if (mode == MODE_WHEEL || mode == MODE_REMOTE) return MOOD_TURN;

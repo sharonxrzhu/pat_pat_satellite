@@ -31,7 +31,16 @@ The remote joins Nina's network **PatPat-Sat** (password `patpatsat`, 192.168.4.
 | A | Dance: the body turns back and forth with the dance steps |
 | Link lost | Same as letting go: holds still. AUTO keeps pointing on its own. |
 
-Turning needs the battery, because the motor driver doesn't run from USB alone. Without one, the satellite prints `refused: no battery reading`, and the face still reacts to the remote.
+Turning needs the battery, because the motor driver doesn't run from USB alone.
+
+### No battery divider (for now)
+
+The 100k/22k divider into the ADS1115's A0 is left off for now, so `VBAT_SENSE` is `0` in `src/config.h`:
+
+- The firmware doesn't read the battery, and lets the wheel, `point`, the remote and the self-tests run without a reading. Watch the pack voltage on the DROK display, and charge the 2S LiPo at about 6.6–6.8 V.
+- The tired face comes from use instead of a low battery. Each pat and each second the wheel runs adds to a tiredness score (`TIRED_*` and `REST_*` in `config.h`). At 80% it shows the tired face, and after about 5 s of no pats with the wheel off, it rests back to normal. `status` shows the score.
+
+To put the divider back: fit it, then set `VBAT_SENSE` to `1`. No pins change either way.
 
 ## Face
 
@@ -59,7 +68,9 @@ Every change is marked `[combined]`:
   - the `face` command
   - one extra line in `status`
 - **`src/link.c`:** one line sets the access point channel.
-- **`src/config.h`:** adds `WIFI_AP_CHANNEL` and `PIN_TOUCH`.
+- **`src/config.h`:** adds `WIFI_AP_CHANNEL`, `PIN_TOUCH`, `VBAT_SENSE` and the tiredness settings.
+- **`src/main.c`, no divider:** with `VBAT_SENSE` 0, `battery_ready()` lets the motor run, `check_battery()` runs the tiredness score instead, and the tired face and the remote's energy follow it.
+- **`src/selftest.c`:** one line reports the battery as not read when `VBAT_SENSE` is 0.
 
 ## Build
 
@@ -69,6 +80,21 @@ cmake -S . -B build -G Ninja -DPICO_BOARD=pico2_w -DCMAKE_BUILD_TYPE=Release \
   -Dpicotool_DIR=$HOME/.pico-sdk/picotool/2.3.1/picotool
 cmake --build build      # -> build/satellite.uf2
 ```
+
+## Bench test
+
+`ours/bench.c` builds to `build/bench.uf2` (`cmake --build build --target bench`). It tests Nina's board one part at a time over USB serial, with no encoder or battery reading needed:
+
+| Key | Test |
+| --- | --- |
+| `h`, `s`, `+`/`-`, `v`/`c`, `r` | Motor open-loop through the SimpleFOC: hold, spin, speed, voltage, reverse |
+| `g` | IMU: acceleration (about +1.00 g on z lying flat), gyro, temperature |
+| `o` | OLED: draws a border and two eyes, flashing every second |
+| `l` | The three BH1750s: rear (I2C0, 0x23), front-right (I2C1, 0x23), front-left (I2C1, 0x5C) |
+| `t` | Touch sensor on GP9: prints each touch and release |
+| `i`, `a`, `x`, `p` | I2C scans and a per-pin probe for finding wiring faults |
+
+Tested on the bench: the IMU, OLED, all three light sensors and the touch wiring answer.
 
 ## Not tested yet
 
