@@ -76,7 +76,7 @@ PARTS = {  # slug: (maker, name, colour, piece (id, label, open move) or None, s
                                 "Floor for two half breadboards side by side, SimpleFOC and MPU-6050 posts, rear sun sensor on "
                                 "two bosses at its own holes.",
                                 "Print floor down, no supports."),
-    "ece-v2-wing": ("wing", "v2 wing", WHITE, None, "v1 wing at the v2 servo, ending in a flush sun-sensor strip: four BH1750s behind round apertures, +/-20 deg up/down and +/-15 deg in/out like a satellite's four-quadrant coarse sun sensor, each on 2 x M2 x 5 through its own holes.",
+    "ece-v2-wing": ("wing", "v2 wing", WHITE, None, "2 x 2 solar array: four AM-5412 cells (2S2P) in pockets on v1's horn root, ending in a flush sun-sensor strip: two BH1750s behind round apertures, tilted +/-20 deg about the hinge and 15 deg outward, each on 2 x M2 x 5 through its own holes.",
                     "Print face down, as v1: the sensor pockets open upward, no supports."),
     "ece-v2-enc-spacer": ("enc_spacer", "v2 AS5600 spacer", BLACK, None, "1.8 mm spacer, top AS5600 to the hub.", "Print 4."),
     "ece-v2-axle": ("axle", "v2 axle", WHITE, None, "Printed axle, 7.7 mm (v1 7.9 was tight), magnet bore for the GY-271.",
@@ -115,10 +115,10 @@ def quat(m):
     return [round(float(v), 6) for v in R.from_matrix(np.array(m)).as_quat()]
 
 
-def bh_in_strip(upper, outer):
+def bh_in_strip(upper):
     """Right-wing BH1750 in its strip pocket: part x -> -xdir, part y (chip side) -> the sensor normal, part z (header end) -> ydir;
     the part origin is the pin tips, PCB_TOP below the board's top, which sits CHIP_GAP under the seat."""
-    pl, n = V.sensor_frame(upper, outer)
+    pl, n = V.sensor_frame(upper)
     x, y, z = (np.array([v.X, v.Y, v.Z]) for v in (pl.x_dir, pl.y_dir, pl.z_dir))
     rot = np.column_stack([-x, z, y])
     o = pl.origin
@@ -165,7 +165,7 @@ def assemble(src):
     I.append(inst("oled2", F["oled"]["part"], "Right eye OLED (0x3D: address resistor moved)", (V.EYE_X, V.DISP_Y - 2.955, V.PANEL_Z0 - 1.1),
                   F["oled"]["rot"], on="panelF.panel", i2c_address="0x3D"))
     I.append(inst("sw", F["sw"]["part"], "Power switch (antenna)", (0, V.SWITCH_Y, 39.5 + (V.PANEL_Z0 - 55.9)), F["sw"]["rot"], on="panelF.panel"))
-    # wings: servos flush in the side walls, wings, cells, flush sensor strips, 8 BH1750s
+    # wings: servos flush in the side walls, wings, 8 cells, flush sensor strips, 4 BH1750s
     I.append(inst("servoR", "mg90s-micro-servo", "Right wing servo", (V.E, V.SERVO_Y, 0), [0.707107, 0.707107, 0, 0]))
     I.append(inst("servoL", "mg90s-micro-servo", "Left wing servo", (-V.E, V.SERVO_Y, 0), [0.707107, -0.707107, 0, 0]))
     for n, z in enumerate(V.SERVO_TAB_Z):
@@ -174,20 +174,22 @@ def assemble(src):
     zl = [0, 0, 1, 0]
     I.append(inst("wingR", "ece-v2-wing", "Right wing", on="servoR.horn"))
     I.append(inst("wingL", "ece-v2-wing", "Left wing", (0, 2 * V.SERVO_Y, 0), zl, on="servoL.horn"))
-    for k, x in (("cellR1", 84.6), ("cellR2", 120.0)):
-        I.append(inst(k, "am-5412-solar-cell", F[k]["name"], (x + V.DX_WING, V.SERVO_Y, 2.1), F[k]["rot"], on="servoR.horn"))
-    for k, x in (("cellL1", -84.6), ("cellL2", -120.0)):
-        I.append(inst(k, "am-5412-solar-cell", F[k]["name"], (x - V.DX_WING, V.SERVO_Y, 2.1), F[k]["rot"], on="servoL.horn"))
-    # wing sun sensors: four per wing, one I2C bus per column (inner, outer), the upper board 0x23 and the lower 0x5C.
-    # The left wing is the right one turned over about the front axis, so its frame-"upper" boards are physically lower.
-    for upper, outer in V.SENSORS:
-        pos, rot = bh_in_strip(upper, outer)
+    # four cells per wing, 2S2P: cell 1 (inner) and 2 (outer) are the upper string, 3 and 4 the lower one. The left wing is
+    # the right one turned over about the front axis.
+    names = {1: "inner, upper", 2: "outer, upper", 3: "inner, lower", 4: "outer, lower"}
+    for n, (x, y) in zip((1, 3, 2, 4), V.cell_centres()):
+        I.append(inst(f"cellR{n}", "am-5412-solar-cell", f"Cell right {names[n]}", (x, y, 2.1), F["cellR1"]["rot"], on="servoR.horn"))
+        I.append(inst(f"cellL{n}", "am-5412-solar-cell", f"Cell left {names[n]}", (-x, 2 * V.SERVO_Y - y, 2.1), F["cellL1"]["rot"], on="servoL.horn"))
+    # wing sun sensors: two per wing on one I2C bus, the upper board 0x23 and the lower 0x5C.
+    # The left wing is the right one turned over about the front axis, so its frame-"upper" board is physically lower.
+    for upper in V.SENSORS:
+        pos, rot = bh_in_strip(upper)
         for side, u, (p, r) in (("R", upper, (pos, rot)), ("L", not upper, left_of(pos, rot))):
-            iid = f"ws{side}{'U' if u else 'D'}{'O' if outer else 'I'}"
-            nm = f"{'Right' if side == 'R' else 'Left'} wing sun sensor, {'outer' if outer else 'inner'} {'upper (0x23)' if u else 'lower (0x5C)'}"
+            iid = f"ws{side}{'U' if u else 'D'}"
+            nm = f"{'Right' if side == 'R' else 'Left'} wing sun sensor, {'upper (0x23)' if u else 'lower (0x5C)'}"
             I.append(inst(iid, "bh1750-light-sensor-gy-302", nm, p, quat(r), on=f"servo{side}.horn", i2c_address="0x23" if u else "0x5C"))
             for k, (hx, hz) in enumerate(V.BH_HOLES):
-                pl, _ = V.sensor_frame(upper, outer)
+                pl, _ = V.sensor_frame(upper)
                 sp = pl.from_local_coords((hx, hz, -V.CHIP_GAP - 1.6))
                 sp = np.array([sp.X, sp.Y, sp.Z]); srot = np.column_stack([np.array([pl.x_dir.X, pl.x_dir.Y, pl.x_dir.Z]),
                                                                             np.array([pl.z_dir.X, pl.z_dir.Y, pl.z_dir.Z]),
@@ -212,6 +214,8 @@ def assemble(src):
     # top drawer: both breadboards and everything plugged into them, as on the bench
     for k in ("bb1", "bb2", "pico", "rled", "led", "buzz", "reset", "dsys", "rbot", "rload6", "rser6", "rload5", "rser5", "cbulk"):
         i = copy.deepcopy(B[k]); i["pos"] = list(np.round(np.array(i["pos"]) + T_BB, 4)); i["on"] = "tray2.tray"; I.append(i)
+        if k.startswith("rload"):
+            i["name"] = i["name"].replace("47R", "22R")        # v2: four cells 2S2P per wing, twice the current
     f2 = V.TOP_FLOOR + V.FLOOR_T + 4.0
     I.append(inst("foc", B["foc"]["part"], "SimpleFOC Mini (board 2 side)", (40.0, f2, 27.0), on="tray2.tray"))
     I.append(inst("imu", B["imu"]["part"], "MPU-6050 (board 1 side)", (-40.0, f2, 27.0), on="tray2.tray"))
@@ -260,23 +264,22 @@ def assemble(src):
     wire("cap1", "capS.P", "bb2.BP13", red, 22); wire("cap2", "capS.N", "bb2.BN13", black, 22)
     wire("e1", "oled2.GND", "bb1.TN7", black); wire("e2", "oled2.VCC", "bb1.TP7", red)
     wire("e3", "oled2.SCL", "bb2.TN7", yellow); wire("e4", "oled2.SDA", "bb2.TP7", blue)
-    # wing harnesses: per wing one 3V3 and one GND lead to the strip, then a bus per column (software I2C): SDA, SCL
-    buses = {("L", "I"): ("bb1.J20", "bb1.J19"),    # GP16 / GP17
-             ("L", "O"): ("bb1.J15", "bb1.J14"),    # GP20 / GP21
-             ("R", "I"): ("bb1.J17", "bb1.J16"),    # GP18 / GP19
-             ("R", "O"): ("bb1.J12", "bb1.A10")}    # GP22 / GP7
+    # wing harnesses: per wing a 3V3 and a GND lead and one software I2C bus (SDA, SCL) to the strip's two sensors
+    buses = {"L": ("bb1.J20", "bb1.J19"),    # GP16 / GP17
+             "R": ("bb1.J17", "bb1.J16")}    # GP18 / GP19
     for side, vcc, gnd in (("R", "bb1.TP21", "bb1.TN20"), ("L", "bb1.TP22", "bb1.TN21")):
-        first = f"ws{side}UI"
-        wire(f"h{side}v", f"{first}.VCC", vcc, red); wire(f"h{side}g", f"{first}.GND", gnd, black)
-        chain = [f"ws{side}UI", f"ws{side}DI", f"ws{side}DO", f"ws{side}UO"]
-        for a, b in zip(chain, chain[1:]):
-            wire(f"h{b}v", f"{b}.VCC", f"{a}.VCC", red); wire(f"h{b}g", f"{b}.GND", f"{a}.GND", black)
-        for col in ("I", "O"):
-            sda, scl = buses[(side, col)]
-            up, dn = f"ws{side}U{col}", f"ws{side}D{col}"
-            wire(f"h{up}d", f"{up}.SDA", sda, blue); wire(f"h{up}c", f"{up}.SCL", scl, yellow)
-            wire(f"h{dn}d", f"{dn}.SDA", f"{up}.SDA", blue); wire(f"h{dn}c", f"{dn}.SCL", f"{up}.SCL", yellow)
-            wire(f"h{up}a", f"{up}.ADDR", f"{up}.GND", grey); wire(f"h{dn}a", f"{dn}.ADDR", f"{dn}.VCC", grey)
+        up, dn = f"ws{side}U", f"ws{side}D"
+        wire(f"h{side}v", f"{up}.VCC", vcc, red); wire(f"h{side}g", f"{up}.GND", gnd, black)
+        wire(f"h{dn}v", f"{dn}.VCC", f"{up}.VCC", red); wire(f"h{dn}g", f"{dn}.GND", f"{up}.GND", black)
+        sda, scl = buses[side]
+        wire(f"h{up}d", f"{up}.SDA", sda, blue); wire(f"h{up}c", f"{up}.SCL", scl, yellow)
+        wire(f"h{dn}d", f"{dn}.SDA", f"{up}.SDA", blue); wire(f"h{dn}c", f"{dn}.SCL", f"{up}.SCL", yellow)
+        wire(f"h{up}a", f"{up}.ADDR", f"{up}.GND", grey); wire(f"h{dn}a", f"{dn}.ADDR", f"{dn}.VCC", grey)
+        # the lower string of cells in parallel with the upper one (the upper string is wired as on the bench)
+        orange = "#f59e0b"
+        wire(f"pc{side}1", f"cell{side}4.NEG", f"cell{side}3.POS", orange)
+        wire(f"pc{side}2", f"cell{side}4.POS", f"cell{side}2.POS", "#ec4899")
+        wire(f"pc{side}3", f"cell{side}3.NEG", f"cell{side}1.NEG", black)
     return fp, I, W
 
 
@@ -301,13 +304,13 @@ def inertia(shapes, tmp):
               ("fuse, XT60, leads", 25, (42, 0), (25, 60)), ("2 half breadboards + parts", 110, (0, -27), (110, 83)),
               ("SimpleFOC, MPU", 12, (0, 27), (90, 20)), ("wires", 35, (0, 0), (120, 120)),
               ("OLEDs x2, switch", 17, (0, 68), (30, 5)), ("servos x2", 27, (0, 0), (150, 25)),
-              ("cells x4 (5 g each, assumed)", 20, (0, 0), (0, 0)), ("BH1750 x8 on the wing tips", 16, (0, 0), (0, 0)),
+              ("cells x8 (5 g each, assumed)", 40, (0, 0), (0, 0)), ("BH1750 x4 on the wing tips", 8, (0, 0), (0, 0)),
               ("motor stator, AS5600, screws", 30, (0, 0), (30, 30)), ("upper 608 outer race, GY-271", 8, (0, 0), (22, 22))]
     for name, g, (cx, cz), (wx, wz) in bought:
         if name.startswith("cells"):
-            j = 5 * 2 * (99.6 ** 2 + 135.0 ** 2)                               # two at |x| 99.6 and two at 135
+            j = 5 * 4 * (99.6 ** 2 + 135.0 ** 2)                               # four at |x| 99.6 and four at 135
         elif name.startswith("BH1750"):
-            j = 2 * 4 * (V.SENSOR_X[0] ** 2 + V.SENSOR_X[1] ** 2)                # 2 g each, four per wing at the two columns
+            j = 2 * 4 * V.SENSOR_X ** 2                                          # 2 g each, two per wing
         elif name.startswith("servos"):
             j = 2 * 13.5 * 62.0 ** 2
         else:

@@ -17,7 +17,7 @@ What changed from v1, and why (see V2_REPORT.md for the full list):
     0.3 mm diametral clearance.
   * Captive nut slots are 6.0 x 3.0 mm (M3 nut 5.5 x 2.4) with a chamfered mouth, all opening towards the inside of
     the body where a finger reaches, and all print without supports (open upward or a 3 mm bridge).
-  * No front "ear" sun sensors (their seat slot weakened the v1 front legs). Two BH1750s per wing on a sensor head,
+  * No front "ear" sun sensors (their seat slot weakened the v1 front legs). Two BH1750s per wing, flush in a strip at the tip,
     and the rear one on the top drawer, every BH1750 held by M2 screws through its own two 3 mm holes.
   * The buck converter is centred in the power drawer with ~20 mm free at both terminal ends for its wires.
 """
@@ -90,7 +90,7 @@ DX_WING, DY_WING = 15.0, SERVO_Y - 126.5          # v1 wing moved out to the new
 BH_HOLES = ((-4.5, -6.78), (4.5, -6.78))
 BH_PCB = 8.8
 BH_W, BH_L = 14.1, 18.8
-HEAD_TILT, HEAD_CANT = 20.0, 15.0                 # wing sun sensors: up/down about the hinge, in/out (firmware config.h too)
+HEAD_TILT, HEAD_CANT = 20.0, 15.0                 # wing sun sensors: up/down about the hinge, and outward (firmware config.h too)
 
 
 # ---------------------------------------------------------------- helpers
@@ -439,54 +439,76 @@ def tray_electronics():
     return d
 
 
-# ---------------------------------------------------------------- wings and sensor heads
-TIP0 = 155.7                         # v1 wing tip, moved out by DX_WING
-STRIP_W = 32.0                       # sensor strip at the wing tip: x TIP0 .. TIP0 + 32
+# ---------------------------------------------------------------- wings and sensor strips
+TIP0 = 155.7                         # outer edge of the cell grid (v1's wing tip, moved out by DX_WING)
+STRIP_W = 22.0                       # sensor strip at the wing tip: x TIP0 .. TIP0 + 22
 TIP1 = TIP0 + STRIP_W
 TIP_Z0, TIP_Z1 = 1.6, 5.1            # the wing's frame: back and face (the face is flush across cells and strip)
 STRIP_BACK = -9.5                    # the strip is thicker behind, where nobody looks
-SENSOR_X = (TIP0 + 8.0, TIP0 + 24.0) # inner, outer column
-SENSOR_Y = 13.5                      # rows at the axis +/- 13.5
+SENSOR_X = TIP0 + 11.5               # both sensors on one line, 0.5 mm outboard so the canted pockets leave 2.4 mm walls both sides
+SENSOR_Y = 13.5                      # at the axis +/- 13.5
 SKIN = 6.3                           # board-plane depth under the face at each window's centre (keeps >= 1 mm skin at every corner)
 CHIP_GAP = 1.3                       # PCB top under its seat plane: room for the chip, the seat touches the board at two bosses
+ROOT_END = 82.9                      # end of v1's root block (horn pocket), where the cell grid starts
+CELL_L, CELL_W, CELL_FIT = 50.0, 33.0, 0.4                  # AM-5412 (Nina measured 50 x 33) and slack in its pocket
+LIP, BORDER, POCKET_GAP, FACE_T, WINDOW_R = 1.5, 4.0, 2.0, 1.2, 2.0
+CELL_X = (ROOT_END, ROOT_END + CELL_W + CELL_FIT + POCKET_GAP)  # inner edge of each column's pockets, root side first
+CELL_Y = (POCKET_GAP / 2, POCKET_GAP / 2 + CELL_L + CELL_FIT)   # each row's pocket, above the axis (the lower row mirrors it)
+WING_H = CELL_Y[1] + BORDER          # half the wing's height: 55.4
 
 
-def sensor_frame(upper, outer):
+def cell_centres():
+    """Centres of the four cells (right wing, assembly coordinates), inner-upper first."""
+    cy = (CELL_Y[0] + CELL_Y[1]) / 2
+    return [(x0 + (CELL_W + CELL_FIT) / 2, SERVO_Y + t * cy) for x0 in CELL_X for t in (1, -1)]
+
+
+def sensor_frame(upper):
     """One sensor in the right wing's strip: origin on the seat plane over the board's centre, z = the sensor's normal (tilted
-    HEAD_TILT up or down about the hinge axis and HEAD_CANT in or out), y = along the board towards the header end, which
-    points at the strip's middle so all leads meet there."""
+    HEAD_TILT up or down about the hinge axis and HEAD_CANT outward, away from the body, so the two wings compare like a
+    two-head cosine sun sensor whatever the servos' angles), y = along the board towards the header end, which points at the strip's middle
+    so both leads meet there."""
     a, b = math.radians(HEAD_CANT), math.radians(HEAD_TILT)
-    sx, sy = (1 if outer else -1), (1 if upper else -1)
-    n = Vector(sx * math.sin(a), 0, math.cos(a))
-    n = Vector(n.X, sy * n.Z * math.sin(b), n.Z * math.cos(b))
-    c = Vector(SENSOR_X[1 if outer else 0], SERVO_Y + sy * SENSOR_Y, TIP_Z1 - SKIN)
+    sy = 1 if upper else -1
+    n = Vector(math.sin(a), sy * math.cos(a) * math.sin(b), math.cos(a) * math.cos(b))
+    c = Vector(SENSOR_X, SERVO_Y + sy * SENSOR_Y, TIP_Z1 - SKIN)
     toward_mid = Vector(0, -sy, 0)
     ydir = (toward_mid - n * toward_mid.dot(n)).normalized()
     xdir = ydir.cross(n).normalized()
     return Plane(origin=c, x_dir=xdir, z_dir=n), n
 
 
-SENSORS = [(u, o) for u in (True, False) for o in (False, True)]
+SENSORS = [True, False]              # upper, lower
 
 
 def wing():
-    """v1's wing (horn pocket, two AM-5412 cells in pockets, prints face down) moved out to the new wall and up to the new axis,
-    ending in a sensor strip: four BH1750s behind flush round apertures, laid out like a real satellite's four-quadrant coarse
-    sun sensor (upper/lower +/-20 deg about the hinge, inner/outer +/-15 deg), so the face stays one flat plane and nothing
-    sticks out. Each board drops into its angled pocket from the back (header removed, leads soldered on), chip to its
-    aperture, and is held by two M2 x 5 self-tappers through its own 3 mm holes into bosses on the seat. Leads meet in a
-    channel down the strip's middle and run back along the wing's back to the hole under the servo. Prints face down: the
-    pockets open upward, no supports."""
+    """A 2 x 2 solar array like a small satellite's deployable panel: four AM-5412 cells (wired 2S2P), each in its own pocket,
+    dropping in from the back face first against a 1.5 mm lip round its window, held by a few dots of glue. v1's root
+    (horn pocket glued and screwed to the servo horn) is kept; the grid reaches as far out as v1's two cells did, so the
+    wing only grew in height (111 mm, the hinge in the middle). The tip ends in a sensor strip: two BH1750s behind flush
+    round apertures, tilted +/-20 deg about the hinge and 15 deg outward, so the face stays one flat plane and nothing sticks out. Each
+    board drops into its angled pocket from the back (header removed, leads soldered on), chip to its aperture, held by
+    two M2 x 5 self-tappers through its own 3 mm holes into bosses on the seat. Leads meet in a channel down the strip's
+    middle and run along the wing's open back to the hole under the servo. Prints face down: every pocket opens upward."""
     import frame as F                                                       # noqa: v1 shapes
-    w = Pos(DX_WING, DY_WING, 0) * from_v1(F.wing())
-    h = 29.0
-    strip = box(TIP0 - 1.0, TIP1, SERVO_Y - h, SERVO_Y + h, STRIP_BACK, TIP_Z1)
-    strip = fillet(strip.edges().filter_by(Axis.Z), 2.0)
-    w += strip
-    big = Box(30, 40, 30, align=(Align.CENTER, Align.CENTER, Align.MAX))
-    for upper, outer in SENSORS:
-        pl, n = sensor_frame(upper, outer)
-        pocket = pl * Pos(0, 0, 0) * Box(BH_W + 0.8, BH_L + 0.8, 30, align=(Align.CENTER, Align.CENTER, Align.MAX))
+    v1 = Pos(DX_WING, DY_WING, 0) * from_v1(F.wing())
+    w = v1 & box(0, ROOT_END + 0.01, SERVO_Y - 40, SERVO_Y + 40, -10, 10)   # v1's root: horn pocket and screw holes
+    plate = box(ROOT_END - 0.5, TIP1, SERVO_Y - WING_H, SERVO_Y + WING_H, TIP_Z0, TIP_Z1)
+    plate = fillet(plate.edges().filter_by(Axis.Z), 4.0)
+    plate = fillet(plate.edges().group_by(Axis.Z)[-1], 1.0)                 # soften the face's edge
+    w += plate
+    back = box(TIP0 - 1.0, TIP1, SERVO_Y - 29.0, SERVO_Y + 29.0, STRIP_BACK, TIP_Z0 + 0.01)
+    w += fillet(back.edges().filter_by(Axis.Z), 2.0)
+    for x0 in CELL_X:
+        x1 = x0 + CELL_W + CELL_FIT
+        for t in (1, -1):
+            lo, hi = sorted((SERVO_Y + t * CELL_Y[0], SERVO_Y + t * CELL_Y[1]))
+            w -= box(x0, x1, lo, hi, TIP_Z0 - 1, TIP_Z1 - FACE_T)                                   # pocket, open at the back
+            w -= rounded_slot((x0 + x1) / 2, (lo + hi) / 2, TIP_Z1 - FACE_T - 0.01, TIP_Z1 + 1,
+                              x1 - x0 - 2 * LIP, hi - lo - 2 * LIP, WINDOW_R)                        # face window
+    for upper in SENSORS:
+        pl, n = sensor_frame(upper)
+        pocket = pl * Box(BH_W + 0.8, BH_L + 0.8, 30, align=(Align.CENTER, Align.CENTER, Align.MAX))
         for hx, hz in BH_HOLES:                                             # two bosses the board's holes land on
             pocket -= pl * Pos(hx, hz, -CHIP_GAP) * Cylinder(2.4, CHIP_GAP + 0.01, align=(Align.CENTER, Align.CENTER, Align.MIN))
         w -= pocket

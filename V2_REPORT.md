@@ -30,7 +30,7 @@ firmware passes its host tests and builds; the CAD passes a clash check and slic
 | Polished look | Section 2. |
 | Bottom GY-271 reads the body angle | `BODY_COMPASS 1`, with a `cal` routine that fits the magnet's offset. |
 | Solar panels wired and read, virtual battery | `SOLAR_SENSE 1`: the cells are read on GP27/GP28. The virtual battery is charged by the wings and drawn as a gauge on the right eye. |
-| More light sensors per wing, they control pointing, mounted with their own holes | 4 BH1750 per wing (8 total), flush in a strip at the wing tip, each held by 2 x M2 self-tappers through its own two holes. |
+| More solar panels, light sensors that control pointing, mounted with their own holes | 4 AM-5412 cells per wing in a 2 x 2 grid (2S2P). 2 BH1750 per wing, flush in a strip at the wing tip, each held by 2 x M2 self-tappers through its own two holes. |
 | Battery voltage divider back | 100k/22k on GP26 (`VBAT_SENSE 1`, `BATTERY_CELLS 3`). |
 | Motor supply voltage | 3S pack: the SimpleFOC gets 11.1 V nominal (v1's 2S was too weak, see section 4). |
 | Schottky on VSYS | 1N5817 in series into VSYS (drawn as a 1N4001 in Studio, which has no 1N5817 model). |
@@ -53,7 +53,7 @@ heights, so the 608s, the GY-271 carrier and the axle magnet all carry over.
 - lift-off top (deck, motor hub, top AS5600 recess, an open wall round the wheel with vent slots so you can see it spin)
 - front panel and black eye mask
 - power drawer and top drawer
-- two wings
+- two wings (2 x 2 solar arrays)
 - axle, stand, 4 AS5600 spacers
 
 **Face.**
@@ -62,20 +62,32 @@ heights, so the 608s, the GY-271 carrier and the axle magnet all carry over.
 - The toggle switch on top is the antenna.
 - Xinrong's touch pad sits 1.2 mm under an engraved tummy ring.
 
+**Wings: 2 x 2 solar arrays.**
+
+- Each wing holds four AM-5412 cells in a 2 x 2 grid, like a small satellite's deployable panel. Each cell drops into its
+  own pocket from the back, face first against a 1.5 mm lip, and a few dots of glue hold it.
+- The grid reaches as far out as v1's two cells did, so the wing only grew in height: 100 x 111 mm, with the hinge in the
+  middle. That keeps the inertia added by the wings small.
+- Wiring is 2S2P: cells 1 and 2 (the upper row) in series, 3 and 4 (the lower row) in series, and the two strings in
+  parallel. The voltage stays about 2 V at most, safe for the Pico ADC, and the current doubles, so the load is now
+  22 Ω (was 47 Ω). Swap the two load resistors on board 2.
+
 **Wing sun sensors.**
 
-- No add-on heads. Each wing ends in a strip with four BH1750s behind round windows, all set into one flat face. This is
-  laid out like the four-quadrant coarse sun sensors on real small satellites.
-- Upper and lower boards are tilted 20° apart about the hinge, so each wing can tell whether the light is above or below
-  it and aim its own tilt.
-- Inner and outer boards are canted 15° in and out, so the pair of wings can tell left from right and control yaw.
+- No add-on heads. Each wing ends in a 22 mm strip with two BH1750s behind round windows, set into the same flat face as
+  the cells.
+- The upper and lower boards are tilted 20° apart about the hinge, so each wing can tell whether the light is above or
+  below it and aim its own tilt.
+- Both boards on each wing are also canted 15° outward, away from the body. The hinge doesn't change that cant, so a
+  light to the right always reads brighter on the right wing, whatever the servos are doing and however far away the
+  light is. Comparing the two wings gives yaw, like the two-head cosine sun sensors on small satellites.
 - The boards go in from the back with their headers removed and leads soldered on. Each is held by 2 x M2 x 5
   self-tappers through its own holes.
-- The windows widen outward for a wide field of view. There is at least 1.1 mm of plastic over every board corner.
+- The windows widen outward for a wide field of view. There is at least 1.1 mm of plastic over every board corner and 2.4 mm of wall beside each pocket.
 
 **Rear sun sensor.** On the top drawer's rear plate, on two bosses at its own holes, on I2C0 at 0x23.
 
-**Body mass and inertia** (CAD estimate): about 1029 g turning, J = 5.27e-3 kg m² about the axle. v1's simulator used
+**Body mass and inertia** (CAD estimate): about 1047 g turning, J = 5.40e-3 kg m² about the axle. v1's simulator used
 1.24e-3. The wheel is 1.71e-4, so the body is about 31 times the wheel and turns slowly. This value is in `config.h`; replace it
 with the `id inertia` measurement.
 
@@ -87,28 +99,30 @@ with the `id inertia` measurement.
   reads "no battery" when switched off.
 - **Servo rail**: 1000 µF across board 2's servo rail.
 - **I2C0** (rails on board 2): both OLEDs, the rear BH1750 and the MPU-6050. **I2C1**: only the wheel's AS5600.
-- **Wing buses**, all software I2C, one per column. On each bus the upper board has ADDR to GND (0x23) and the lower
-  board ADDR to VCC (0x5C).
+- **Wing buses**, software I2C, one per wing. On each bus the upper board has ADDR to GND (0x23) and the lower board
+  ADDR to VCC (0x5C).
 
   | Bus | SDA | SCL |
   |---|---|---|
-  | left inner | GP16 | GP17 |
-  | left outer | GP20 | GP21 |
-  | right inner | GP18 | GP19 |
-  | right outer | GP22 | GP7 |
+  | left wing | GP16 | GP17 |
+  | right wing | GP18 | GP19 |
 
-- **Wing harness**: 6 leads per wing (3V3, GND, 2 x SDA, 2 x SCL), run along the back of the wing into the hole under the servo.
+- **Wing harness**: 4 leads for the sensors (3V3, GND, SDA, SCL) plus the 2 cell leads, run along the back of the wing
+  into the hole under the servo.
+- **Wing loads**: 22 Ω across each wing's cells (was 47 Ω), read through the 10k guard on GP27 (right) and GP28 (left).
 - **The front "ear" sun sensors are gone.**
-- **Every Pico GPIO is now in use.** A future addition needs a mux or an I/O expander.
+- **Spare GPIO**: GP7, GP20, GP21, GP22.
 
 ## 4. Firmware
 
-- **Pointing**: each wing fits the light's direction from whichever of its sensors read; it needs 3 of the 8 working. Each
-  wing aims its own tilt, and yaw comes from both wings weighted by brightness. If one bus drops, the satellite keeps
-  going on the other sensors. A wing that loses both sensors on one bus falls back to tracking on panel power.
+- **Pointing**: a two-head cosine sun sensor. Yaw comes from the left wing's light against the right wing's (each
+  wing's two sensors summed), which works at any servo angle and any light distance. Each wing aims its own tilt from
+  its upper/lower pair. `point` needs at least one sensor reading on each wing; a wing that loses a sensor tracks its
+  tilt on panel power instead. `set yaw_gain` tunes the yaw gain live (default 1.0): a close bulb makes errors read
+  larger than they are (about 3x at 600 mm in the model), so lower it if the body overshoots.
 - **`cal`** (saved in flash at 0x3FC000; `flash_usb_first.sh` wipes it):
   - finds gyro sign and scale, and wheel sign, with a 300 rpm pulse
-  - evens out the wing sensor gains within ±25%
+  - evens out the 4 wing sensor gains within ±25% (the saved record is now version 3, so an old one is ignored)
   - `cal gains`, with paper over each strip, allows 0.5 to 2x
 - **`id inertia`, `id drag`**: system identification from wheel pulses. Put the results into `config.h` and the test plant.
 - **Screens**:
@@ -116,8 +130,8 @@ with the `id inertia` measurement.
     eye movement, at least 4 when the whole face changes.
   - The battery gauge is top right of the right eye.
 - **Why the 5 tests failed**: with sealed bearings, the wheel has to slow to 800 rpm about 25° before reaching the
-  light. On 2S the motor took 27.6 s against a 25 s limit. On 3S it takes about 8 s with the v2 sensors.
-- **Ground station**: Dashboard and Health pages show the 8 wing sensors (a broken bus goes red), the virtual battery,
+  light. On 2S the motor took 27.6 s against a 25 s limit. On 3S, a light at 90° to the side is reached in about 3 s in the model.
+- **Ground station**: Dashboard and Health pages show the 4 wing sensors (a broken bus goes red), the virtual battery,
   the compass and the `cal` state. `fake_sat.py` acts like v2, so the station can be tried without the satellite.
 
 ## 5. Printing
@@ -130,9 +144,9 @@ The 6 plates in `cad/v2/print/pat-pat-v2.3mf`, sliced headless in Bambu Studio:
 | 2 | grey | both side walls | 4.4 h | 157 g |
 | 3 | grey | lift-off top | 3.9 h | 115 g |
 | 4 | grey | both drawers | 3.4 h | 127 g |
-| 5 | white | front panel, 2 wings, axle (5 mm brim) | 2.6 h | 77 g |
+| 5 | white | front panel, 2 wings, axle (5 mm brim) | 2.7 h | 84 g |
 | 6 | black | eye mask (0.12 mm, ironed), stand, 4 spacers | 1.5 h | 45 g |
-|   |   | **total** | **17.4 h** | **581 g** |
+|   |   | **total** | **17.4 h** | **587 g** |
 
 Changes against stringing, all already set in the file:
 
@@ -164,13 +178,13 @@ Print with supports **off**.
 | Motor | 4 x M2 x 5 up through the hub (heads in counterbores in the recess) | motor |
 | AS5600s | 4 + 2 x M2 x 6 self-tapping, top board on 4 printed 1.8 mm spacers | printed pilots |
 | SimpleFOC, MPU-6050 | 6 x M2 x 6 self-tapping | posts on the top drawer floor |
-| Wing sensors | 16 x M2 x 5 self-tapping (M2 x 6 is fine) | bosses at each board's own holes |
+| Wing sensors | 8 x M2 x 5 self-tapping (M2 x 6 is fine) | bosses at each board's own holes |
 
 The front panel and both eye OLEDs need no screws: the panel slides into grooves, the OLEDs drop into rims with a dot of
 hot glue, and the switch nut clamps the panel.
 
 **Shopping list compared with v1**: 3S 1300 pack (and a 3S-capable charger), 1N5817, a 1000 µF 16 V cap, a 22k and a
-100k resistor, a second 0.96 in SSD1306 OLED, 7 more GY-302 boards (8 on the wings and 1 at the rear), M3 x 20 socket
+100k resistor, a second 0.96 in SSD1306 OLED, 4 more AM-5412 cells (8 on the wings), two 22 Ω resistors, 3 more GY-302 boards (4 on the wings and 1 at the rear), M3 x 20 socket
 heads, M2 x 5 self-tappers.
 
 ## 7. Open issues, ranked
@@ -196,15 +210,17 @@ heads, M2 x 5 self-tappers.
    - GY-302 holes are taken from its Studio model (±4.5 mm, 6.78 mm from the middle, away from the header).
 
    Test-fit one sensor in a wing before printing both wings.
-6. **GY-302 pull-ups.** The four wing buses rely on each board's own pull-ups. If a bus is flaky, add 4.7k from SDA and
+6. **GY-302 pull-ups.** The two wing buses rely on each board's own pull-ups. If a bus is flaky, add 4.7k from SDA and
    from SCL to 3V3.
 7. **Which wing is "upper".** The left wing is the right one turned over, so its frame-upper boards are physically
-   lower. If the left wing tilts the wrong way, set `WING_TILT_SIGN_LEFT -1`. Similarly `WING_INNER_SIGN` covers inner
-   and outer plugs swapped, and `SUN_SIGN` covers the yaw direction.
-8. **BH1750 gains differ by up to ±20% from board to board.** Run `cal gains` with paper over each strip before
-   trusting pointing.
+   lower. If the left wing tilts the wrong way, flip its sign in `config.h` (see the README). `SUN_SIGN` covers the yaw
+   direction.
+8. **BH1750 gains differ by up to ±20% from board to board**, and yaw now comes from comparing the two wings: one wing
+   reading 5% high gives about 4° of yaw error. Run `cal gains` with paper over each strip before `point`.
+   The 22 Ω loads should be ½ W parts (a wing can put 0.18 W into one).
 9. **Other assumptions**:
-   - AM-5412 cell mass (5 g each)
+   - AM-5412 cell mass (5 g each) and current: the 22 Ω load assumes the two strings give no more than about 2 V
+     together in full sun. Check with a meter under the lamp: it must stay under 3.3 V on GP27/GP28
    - the 1000 µF can's height (must fit under the servos on board 2)
    - OLED glass offset (taken from v1's fit print)
 
@@ -217,9 +233,9 @@ heads, M2 x 5 self-tappers.
     scale and print a warning; that's safe, just less accurate.
 12. **The bearing drag in the test model is still v1's number.** After `id drag`, put the real values in and rerun the
     tests.
-13. **No spare GPIO.**
-14. **Blind spot past about 105° to the side.** No wing sensor sees the bulb there, so the search turns anticlockwise by
-    default. Start demos with the light roughly in front.
+13. **Only four spare GPIO** (GP7, GP20-22).
+14. **Blind spot past about 106° to the side.** No wing sensor sees the bulb there, so the search turns anticlockwise by
+    default (a bulb behind on the right takes about 20 s with the seals in). Start demos with the light roughly in front.
 15. **Two OLEDs on I2C0** share bandwidth with the IMU and the rear sensor. Only changed columns are sent, so it fits,
     but if the IMU loop ever runs late, the screens are the first thing to slow down.
 16. **The virtual battery** (7.2 J, 2 mW load) is tuned so it visibly moves under a desk lamp. It is not a model of a
@@ -247,14 +263,12 @@ heads, M2 x 5 self-tappers.
   - a 3S pack
   - no front "ears"
   - two OLEDs, one eye each
-  - four light sensors per wing, flush
+  - four solar cells per wing, still two light sensors per wing, flush
 - **I decided, after you left the rest to me**:
   - the lift-off top held by 4 corner screws
   - drawers that slide out the back
   - the panel held by grooves
-  - the 4-quadrant strip at the wing tip, at 20° and 15°
+  - the 2 x 2 cell grid wired 2S2P, and the sensor strip at the wing tip, at ±20° and 15° outward
   - the bus layout
   - the print settings
   - everything in section 7
-- **"4 photo cells on each side"** was read as 4 light sensors per wing. If you meant 4 *solar* cells per wing, the
-  wings would have to be about twice as long. Say so and that can be redesigned.
