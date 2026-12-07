@@ -84,7 +84,7 @@
   .dot.off { background: #000; }
   aside .foot { margin-top: auto; }
   /* the OLED, pixel for pixel, in a little bezel like the web page's */
-  #eyes { width: 100%; height: auto; aspect-ratio: 260 / 64; image-rendering: pixelated; background: #000; display: block;
+  #eyes { width: 60%; margin: 0 auto; height: auto; aspect-ratio: 136 / 128; image-rendering: pixelated; background: #000; display: block;
           border: 8px solid #111; border-radius: 6px; box-shadow: var(--shadow); }
   select.field { width: 100%; }
 
@@ -235,7 +235,7 @@
 
     <div>
       <p class="label">Eye screens (left, right)</p>
-      <canvas id="eyes" width="260" height="64" aria-label="What the satellite's two eye screens show"></canvas>
+      <canvas id="eyes" width="136" height="128" aria-label="What the satellite's two eye screens show"></canvas>
       <div class="row" style="margin:8px 0 0">
         <button class="btn" id="eyesBtn" onclick="toggleEyes()">Show the screen</button>
         <select id="mood" class="field" aria-label="Mood" onchange="cmd('mood ' + this.value)">
@@ -650,14 +650,20 @@ function toggleEyes() {
   $('eyesBtn').textContent = eyesOn ? 'Stop showing' : 'Show the screen';
 }
 function drawEyes(b64) {
-  // v2: 2048 bytes, the left eye's screen then the right one's (an older build sends one 1024-byte screen)
+  // v2: 2048 bytes, the left eye's screen then the right one's, each standing portrait: 64 x 128 as you see it, page
+  // format (pixel x, y is bit y % 8 of byte x + (y >> 3) * 64). A v1 build sends one 1024-byte 128 x 64 screen.
   const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-  const g = $('eyes').getContext('2d'), img = g.createImageData(260, 64), screens = bytes.length >= 2048 ? 2 : 1;
+  const g = $('eyes').getContext('2d'), img = g.createImageData(136, 128);
   for (let i = 0; i < img.data.length; i += 4) { img.data[i] = 20; img.data[i + 1] = 16; img.data[i + 2] = 12; img.data[i + 3] = 255; }
-  for (let s = 0; s < screens; s++) for (let y = 0; y < 64; y++) for (let x = 0; x < 128; x++) {
-    const on = (bytes[s * 1024 + x + (y >> 3) * 128] >> (y & 7)) & 1, i = (y * 260 + x + s * 132 + (screens === 1 ? 66 : 0)) * 4;
-    const c = on ? [248, 244, 238] : [37, 28, 22];
+  const put = (x, y, on) => {
+    const i = (y * 136 + x) * 4, c = on ? [248, 244, 238] : [37, 28, 22];
     img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2]; img.data[i + 3] = 255;
+  };
+  if (bytes.length >= 2048) {
+    for (let s = 0; s < 2; s++) for (let y = 0; y < 128; y++) for (let x = 0; x < 64; x++)
+      put(x + s * 72, y, (bytes[s * 1024 + x + (y >> 3) * 64] >> (y & 7)) & 1);
+  } else {
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 128; x++) put(x + 4, y + 32, (bytes[x + (y >> 3) * 128] >> (y & 7)) & 1);
   }
   g.putImageData(img, 0, 0);
 }
@@ -1100,9 +1106,9 @@ function judgeAll() {
     if (!each) r.issues.push({lvl: 'bad', what: `The ${k ? 'right' : 'left'} eye's screen did not answer at ${addr}.`, fix: k ? 'Its address resistor must be moved to 0x3D (both at 0x3C clash: neither works). Then restart, or run test oled.' : 'Check its 4 wires and 3V3. Then restart, or run test oled.'});
     else r.issues.push({lvl: 'info', what: 'The satellite can\'t see whether pixels light up.', fix: 'Compare it with Show the screen on the Dashboard. Eyes crossed? Swap ADDR_OLED_LEFT and ADDR_OLED_RIGHT in config.h.'});
   };
-  part('oled', 'Left eye screen (SSD1306)', 'I2C0 0x3C · 128×64', [/^oled\.left$/, /^i2c0\.3c$/],
+  part('oled', 'Left eye screen (SSD1306)', 'I2C0 0x3C · 128×64, standing portrait', [/^oled\.left$/, /^i2c0\.3c$/],
     ['Not answering at 0x3C', 'Writes failing or cut off (stray dots or lines)', 'Answers but stays dark (charge pump)'], eyeScreen(0));
-  part('oled2', 'Right eye screen (SSD1306)', 'I2C0 0x3D (address resistor moved) · 128×64 · battery gauge top right', [/^oled\.right$/, /^i2c0\.3d$/],
+  part('oled2', 'Right eye screen (SSD1306)', 'I2C0 0x3D (address resistor moved) · 128×64, standing portrait · battery gauge top right', [/^oled\.right$/, /^i2c0\.3d$/],
     ['Not answering at 0x3D (resistor not moved: clashes with the left)', 'Writes failing or cut off', 'Answers but stays dark'], eyeScreen(1));
 
   part('touch', 'Touch pad (TTP223)', 'GP9 · pats make it tired', [],

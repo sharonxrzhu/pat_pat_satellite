@@ -10,7 +10,7 @@ for s in /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk; do export SDKRO
 cc -O2 -Wall -Wextra -o build-test/render_eyes test/render_eyes.c src/eyes.c src/hud.c src/screens.c -lm
 ./build-test/render_eyes build-test/eyes.pgm
 cc -O2 -Wall -Wextra -shared -fPIC -o build-test/libeyes.dylib src/eyes.c src/hud.c src/screens.c -lm
-cc -O2 -Wall -Wextra -o build-test/test_logic test/test_logic.c src/foc_math.c src/pointing.c src/wings.c src/vbatt.c src/ident.c src/screens.c src/eyes.c -lm
+cc -O2 -Wall -Wextra -o build-test/test_logic test/test_logic.c src/foc_math.c src/pointing.c src/wings.c src/vbatt.c src/ident.c src/screens.c src/eyes.c src/hud.c -lm
 ./build-test/test_logic
 cc -O2 -Wall -Wextra -o build-test/test_compass test/test_compass.c src/compass.c -lm
 ./build-test/test_compass

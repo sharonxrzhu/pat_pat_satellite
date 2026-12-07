@@ -3,10 +3,15 @@
 
 #include <stddef.h>
 
-#define W 128
+// The canvas being drawn on: 128 x 64 (the face) or 64 x 128 (v2's portrait eye screens), page format either way
+static int W = 128, H = 64;
+
+static void canvas(int w, int h) {
+    W = w, H = h;
+}
 
 static void pixel(uint8_t *f, int x, int y, bool on) {
-    if (x < 0 || x >= W || y < 0 || y >= 64) return;
+    if (x < 0 || x >= W || y < 0 || y >= H) return;
     uint8_t mask = (uint8_t)(1u << (y & 7));
     if (on) f[x + (y / 8) * W] |= mask;
     else f[x + (y / 8) * W] &= (uint8_t)~mask;
@@ -43,7 +48,8 @@ static void glyph(uint8_t *f, int x, int y, int g) {
     glyph_cols(f, x, y, font[g]);
 }
 
-void hud_text(uint8_t *f, int x, int y, const char *text) {
+void hud_text(uint8_t *f, int w, int h, int x, int y, const char *text) {
+    canvas(w, h);
     int n = 0;
     while (text[n]) n++;
     box(f, x - 1, y - 1, n * 4 + 1, 7, false);
@@ -57,7 +63,8 @@ void hud_text(uint8_t *f, int x, int y, const char *text) {
     }
 }
 
-void hud_battery(uint8_t *f, float pct, bool charging, uint32_t ms) {
+void hud_battery(uint8_t *f, int w, int h, float pct, bool charging, uint32_t ms) {
+    canvas(w, h);
     int p = pct < 0.0f ? 0 : pct > 100.0f ? 100 : (int)(pct + 0.5f);
     char digits[4];
     int n = 0;

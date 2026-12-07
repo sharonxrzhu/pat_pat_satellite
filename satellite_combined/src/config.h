@@ -66,6 +66,12 @@
 // right one is moved to 0x3D with the address resistor on its back. Swap these two if the eyes come out crossed.
 #define ADDR_OLED_LEFT 0x3C
 #define ADDR_OLED_RIGHT 0x3D
+// v2 portrait (2026-12-07): both screens stand on end, header pointing in toward the other eye (screens.c to_module()).
+// If both eyes come out upside down, set this to 1: it turns both by 180 degrees. If only one is wrong, that module is
+// fitted the other way round: turn it in the panel, or swap its two lines in to_module().
+#ifndef SCREEN_ROT_FLIP // test/build_switches.sh builds both settings
+#define SCREEN_ROT_FLIP 0
+#endif
 #define ADDR_AS5600 0x36      // wheel encoder, on I2C1
 // Bottom compass, a GY-271 on I2C0 in place of the lost bottom AS5600 (2026-12-07). GY-271 boards carry one of
 // three chips; the firmware uses whichever answers.

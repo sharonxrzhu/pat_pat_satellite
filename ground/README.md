@@ -120,8 +120,8 @@ Each session writes to `ground/logs/` (git ignores it):
 `fake_sat.py` pretends to be this build over Wi-Fi, with made-up numbers: a bulb 15° up and 600 mm away sweeping round, the four
 wing sensors (canted 15° outward, so the wing on the light's side reads more: that is the yaw) seeing it by a
 cosine from each wing tip, the 2S2P cells, the virtual battery, the compass, `cal`, `cal gains`, `id inertia`, `id drag`
-with made-up results. Its screens are drawn by the firmware's own `eyes.c`, split by `screens.c` and with `hud.c`'s
-gauge: run `satellite_combined/test/run.sh` once (with zsh) to build them for the Mac.
+with made-up results. Its screens are drawn by the firmware's own `eyes.c`, split and stood portrait by `screens.c` and with
+`hud.c`'s gauge: run `satellite_combined/test/run.sh` once (with zsh) to build them for the Mac.
 
 ```bash
 /usr/bin/python3 ground/fake_sat.py
@@ -158,8 +158,9 @@ Bluetooth LE: the Nordic UART service, advertising as "PatPat".
   wheel_sign, defaults, j_body, drag_mnm}, `compass` {on, ok, chip, cal, deg, gauss, sat}.
 - `TEST BEGIN <which>`, then `TEST <name> <PASS|FAIL|WARN|LOOK|SKIP> <detail>` per check, then
   `TEST END pass=N fail=N warn=N look=N`.
-- `EYES <base64>`: the two eye screens, 2048 bytes (left screen's frame, then the right one's), after
-  `screen on <hz>`. (Before v2: one 1024-byte frame; the page draws either.)
+- `EYES <base64>`: the two eye screens as you see them, 2048 bytes (left, then right), after `screen on <hz>`. Each
+  stands portrait: 64 wide x 128 tall, page format (pixel x, y is bit y % 8 of byte x + (y / 8) * 64). (v1: one
+  1024-byte 128 x 64 frame; the page draws either.)
 - Beacon: `PATPAT <ip> 4242 free|busy` on UDP port 4243, once a second.
 
 ## Flashing new firmware over Wi-Fi

@@ -161,9 +161,17 @@ def assemble(src):
     for n, (sx, sz) in enumerate(V.corners()):
         I.append(inst(f"encsp{n}", "ece-v2-enc-spacer", "AS5600 spacer", (sx * V.ENC_HOLE, V.HUB_TOP - 4.0 - V.ENC_GAP, sz * V.ENC_HOLE), on="top.top"))
     # front panel: OLED, switch
-    I.append(inst("oled", F["oled"]["part"], "Left eye OLED (0x3C)", (-V.EYE_X, V.DISP_Y - 2.955, V.PANEL_Z0 - 1.1), F["oled"]["rot"], on="panelF.panel"))
-    I.append(inst("oled2", F["oled"]["part"], "Right eye OLED (0x3D: address resistor moved)", (V.EYE_X, V.DISP_Y - 2.955, V.PANEL_Z0 - 1.1),
-                  F["oled"]["rot"], on="panelF.panel", i2c_address="0x3D"))
+    # both stand portrait, header toward the middle: a quarter turn about z on top of the part's own rotation
+    def qz(deg, q):
+        h = np.radians(deg) / 2
+        a = np.array([0, 0, np.sin(h), np.cos(h)]); x1, y1, z1, w1 = a; x2, y2, z2, w2 = q
+        return [w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2, w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+                w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2, w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2]
+    oc = -V.OLED_A_TOP + V.OLED_H / 2    # module centre from the lit centre, away from the header: 2.955
+    I.append(inst("oled", F["oled"]["part"], "Left eye OLED (0x3C, portrait)", (-V.EYE_X - oc, V.DISP_Y, V.PANEL_Z0 - 1.1),
+                  qz(-90, F["oled"]["rot"]), on="panelF.panel"))
+    I.append(inst("oled2", F["oled"]["part"], "Right eye OLED (0x3D: address resistor moved; portrait)", (V.EYE_X + oc, V.DISP_Y, V.PANEL_Z0 - 1.1),
+                  qz(90, F["oled"]["rot"]), on="panelF.panel", i2c_address="0x3D"))
     I.append(inst("sw", F["sw"]["part"], "Power switch (antenna)", (0, V.SWITCH_Y, 39.5 + (V.PANEL_Z0 - 55.9)), F["sw"]["rot"], on="panelF.panel"))
     # wings: servos flush in the side walls, wings, 8 cells, flush sensor strips, 4 BH1750s
     I.append(inst("servoR", "mg90s-micro-servo", "Right wing servo", (V.E, V.SERVO_Y, 0), [0.707107, 0.707107, 0, 0]))

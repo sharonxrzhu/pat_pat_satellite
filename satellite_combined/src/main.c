@@ -56,6 +56,7 @@ static float manual_target = 0.0f; // rad/s
 static bool logging = false;
 static int tele_period_ms = 0; // 0: off. Otherwise a TEL line this often, for the ground station
 static uint8_t frame[EYES_FRAME_BYTES]; // the face, both eyes, as eyes.c and face.c draw it
+static uint8_t native[2][SCREEN_BYTES];  // v2 portrait: screen[] turned into the bytes each module wants (screens.h)
 static uint8_t screen[2][SCREEN_BYTES];  // v2: what each eye's screen should show (screens.h), then the gauge on top
 static screens_tx_t screens_tx;
 static mood_t current_mood = MOOD_IDLE; // what the eyes show now, for the telemetry
@@ -789,8 +790,8 @@ static mood_t choose_mood(uint32_t ms) {
     return MOOD_TURN;
 }
 
-// "EYES <base64 of 2048 bytes: the left screen's frame, then the right one's>": the ground station draws exactly what
-// the two eye screens show
+// "EYES <base64 of 2048 bytes: the left screen's portrait canvas, then the right one's>": the ground station draws
+// exactly what the two eye screens show, the way the viewer sees them (64 x 128 each, page format: screens.h)
 static void screen_line(void) {
     static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     static char out[(2 * SCREEN_BYTES + 2) / 3 * 4 + 1];
@@ -810,12 +811,14 @@ static void screen_line(void) {
     printf("EYES %s\n", out);
 }
 
-// The face split onto the two screens, the battery gauge in the right one's top corner, CAL NEEDED blinking at the
-// top of the left one
+// The face split onto the two screens and stood up portrait (what the viewer sees: screen[]), the battery gauge in
+// the right one's top corner, CAL NEEDED blinking at the top of the left one, then each turned into its module's bytes
 static void compose_screens(uint32_t ms) {
-    screens_split(frame, screen[SCREEN_LEFT], screen[SCREEN_RIGHT]);
-    if (hud_on) hud_battery(screen[SCREEN_RIGHT], vbatt_pct(&vbatt), vbatt_charging(&vbatt), ms);
-    if (cal_state.needed && (ms / 700) % 2) hud_text(screen[SCREEN_LEFT], 1, 1, "CAL NEEDED"); // blinks until `cal`
+    screens_face_to_portraits(frame, screen[SCREEN_LEFT], screen[SCREEN_RIGHT]);
+    if (hud_on) hud_battery(screen[SCREEN_RIGHT], SCREEN_PW, SCREEN_PH, vbatt_pct(&vbatt), vbatt_charging(&vbatt), ms);
+    if (cal_state.needed && (ms / 700) % 2) // blinks until `cal`
+        hud_text(screen[SCREEN_LEFT], SCREEN_PW, SCREEN_PH, 1, 1, "CAL NEEDED");
+    for (int s = 0; s < 2; s++) screens_to_native(s, screen[s], native[s], SCREEN_ROT_FLIP);
 }
 
 static void log_line(uint32_t ms) {
@@ -973,7 +976,7 @@ int main(void) {
     compose_screens(0);
     screens_forget(&screens_tx, SCREEN_LEFT);
     screens_forget(&screens_tx, SCREEN_RIGHT);
-    const uint8_t *const start_frames[2] = {screen[0], screen[1]};
+    const uint8_t *const start_frames[2] = {native[0], native[1]};
     for (int i = 0; i < 4 && !screens_send(&screens_tx, start_frames, 2 * SCREEN_BYTES, oled_send); i++) {
     } // a screen failing its writes gets more tries from the main loop
 
@@ -1035,7 +1038,7 @@ int main(void) {
             screens_forget(&screens_tx, SCREEN_LEFT);
             screens_forget(&screens_tx, SCREEN_RIGHT);
         }
-        const uint8_t *const frames[2] = {screen[0], screen[1]};
+        const uint8_t *const frames[2] = {native[0], native[1]};
         frame_out = screens_send(&screens_tx, frames, 128, oled_send);
 
         link_poll();

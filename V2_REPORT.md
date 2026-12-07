@@ -58,7 +58,9 @@ heights, so the 608s, the GY-271 carrier and the axle magnet all carry over.
 
 **Face.**
 
-- **Two OLEDs, one eye each**: left at 0x3C, right at 0x3D. Each sits in its own rim on the back of the panel, under one black eye mask.
+- **Two OLEDs, one eye each, standing portrait** (tall eyes): left at 0x3C, right at 0x3D. Each is turned a quarter turn
+  with its header pointing in, toward the other eye, and sits in its own rim on the back of the panel, under one black eye
+  mask (63 x 37 mm). The eyes sit 6 mm lower than before so the mask clears the switch nut.
 - The toggle switch on top is the antenna.
 - Xinrong's touch pad sits 1.2 mm under an engraved tummy ring.
 
@@ -126,9 +128,15 @@ with the `id inertia` measurement.
   - `cal gains`, with paper over each strip, allows 0.5 to 2x
 - **`id inertia`, `id drag`**: system identification from wheel pulses. Put the results into `config.h` and the test plant.
 - **Screens**:
-  - The face is split one eye per screen. Only the columns that changed are sent: about 12 frames a second for normal
-    eye movement, at least 4 when the whole face changes.
-  - The battery gauge is top right of the right eye.
+  - The face is split one eye per screen, and each eye is stretched to a tall 36 x 80 px eye on its portrait screen
+    (glances cut from 16 to 10 px so nothing clips at the 64 px width). Each picture is turned to suit how its module is
+    mounted; if both eyes show upside down, set `SCREEN_ROT_FLIP 1` in `config.h`. If only one is, that module is in the
+    wrong way round.
+  - Only the columns that changed are sent: about 12 frames a second for normal eye movement, at least 4 when the whole
+    face changes. The frame rate dips briefly around blinks and glances, since a portrait eye touches more columns.
+  - The battery gauge is top right of the right eye, CAL NEEDED top of the left one. The ground station draws both tall
+    screens.
+  - Use single-colour OLEDs: on a two-colour module the yellow strip would run down the inner edge of each eye.
 - **Why the 5 tests failed**: with sealed bearings, the wheel has to slow to 800 rpm about 25° before reaching the
   light. On 2S the motor took 27.6 s against a 25 s limit. On 3S, a light at 90° to the side is reached in about 3 s in the model.
 - **Ground station**: Dashboard and Health pages show the 4 wing sensors (a broken bus goes red), the virtual battery,

@@ -12,7 +12,7 @@
 #define EYE_H 40.0f
 #define EYE_R 10.0f
 #define EYE_GAP 14.0f
-#define GAZE_PIXELS 16.0f
+#define GAZE_PIXELS 10.0f // v2 portrait: a full glance (and the startled eye, 44 wide) stays inside the 64-px screen
 #define EASE_MS 100.0f // shapes close about 63 % of the way to their target in this time
 #define BLINK_MS 150u
 

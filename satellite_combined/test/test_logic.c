@@ -11,6 +11,7 @@
 #include "../src/config.h"
 #include "../src/eyes.h"
 #include "../src/foc_math.h"
+#include "../src/hud.h"
 #include "../src/ident.h"
 #include "../src/pointing.h"
 #include "../src/screens.h"
@@ -931,6 +932,132 @@ static void test_screens(void) {
     CHECK(screens_send(&tx, target, 128, fake_send) && !memcmp(fake_screen[0], left, SCREEN_BYTES), "retried");
 }
 
+// --- v2 portrait: each screen stands on end, header toward the other eye ------------------------------------------
+static bool pbit(const uint8_t *f, int w, int x, int y) {
+    return (f[(y / 8) * w + x] >> (y & 7)) & 1;
+}
+
+static int count_bits(const uint8_t *f) {
+    int n = 0;
+    for (int i = 0; i < SCREEN_BYTES; i++)
+        for (int b = 0; b < 8; b++) n += (f[i] >> b) & 1;
+    return n;
+}
+
+static void test_portrait(void) {
+    printf("portrait eye screens\n");
+    static uint8_t p[SCREEN_BYTES], n[SCREEN_BYTES];
+    // One lit viewer pixel at each corner lands on the module pixel the mounting says (screens.c to_module):
+    // left u = y, v = 63 - x; right u = 127 - y, v = x; flipped, both turned 180 degrees
+    const int cx[4] = {0, SCREEN_PW - 1, 0, SCREEN_PW - 1}, cy[4] = {0, 0, SCREEN_PH - 1, SCREEN_PH - 1};
+    for (int s = 0; s < 2; s++)
+        for (int k = 0; k < 4; k++)
+            for (int flip = 0; flip < 2; flip++) {
+                memset(p, 0, sizeof p);
+                p[(cy[k] / 8) * SCREEN_PW + cx[k]] = (uint8_t)(1u << (cy[k] & 7));
+                screens_to_native(s, p, n, flip);
+                int u = s == SCREEN_LEFT ? cy[k] : 127 - cy[k], v = s == SCREEN_LEFT ? 63 - cx[k] : cx[k];
+                if (flip) u = 127 - u, v = 63 - v;
+                CHECK(count_bits(n) == 1 && pbit(n, 128, u, v), "screen %d corner (%d, %d) flip %d: not at module (%d, %d)",
+                      s, cx[k], cy[k], flip, u, v);
+            }
+    // The left screen's viewer top (y 0) is its module's column 0 (header edge toward the viewer's right); the right
+    // screen's viewer top is its module's column 127
+    memset(p, 0, sizeof p);
+    for (int x = 0; x < SCREEN_PW; x++) p[x] |= 1; // the top row
+    screens_to_native(SCREEN_LEFT, p, n, false);
+    CHECK(n[0] == 0xFF && n[7 * 128] == 0xFF && count_bits(n) == 64, "left top row not module column 0");
+    screens_to_native(SCREEN_RIGHT, p, n, false);
+    CHECK(n[127] == 0xFF && n[7 * 128 + 127] == 0xFF && count_bits(n) == 64, "right top row not module column 127");
+
+    // Nina's eyes, every mood, looking left, ahead and right, settled and mid-blink: nothing falls outside the 64
+    // columns each screen shows, the stretch doubles every pixel, and turning to the module loses none
+    static uint8_t face[EYES_FRAME_BYTES], sl[SCREEN_BYTES], sr[SCREEN_BYTES], pl[SCREEN_BYTES], pr[SCREEN_BYTES];
+    int lost = 0, worst_off = 0, short_eyes = 0;
+    for (int m = 0; m < MOOD_COUNT; m++)
+        for (int g = -1; g <= 1; g++) {
+            eyes_reset();
+            for (uint32_t ms = 0; ms <= 6000; ms += 80) {
+                eyes_draw(face, (mood_t)m, (float)g, ms);
+                screens_split(face, sl, sr);
+                screens_portrait(SCREEN_LEFT, sl, pl);
+                screens_portrait(SCREEN_RIGHT, sr, pr);
+                int nl = count_bits(sl), nr = count_bits(sr);
+                if (count_bits(pl) != 2 * nl || count_bits(pr) != 2 * nr) lost++;
+                screens_to_native(SCREEN_LEFT, pl, n, false);
+                CHECK(count_bits(n) == count_bits(pl), "left: pixels lost turning to the module");
+                screens_to_native(SCREEN_RIGHT, pr, n, true);
+                CHECK(count_bits(n) == count_bits(pr), "right (flipped): pixels lost turning to the module");
+                if (g == 0 && ms == 1200 && m != MOOD_IDLE && m != MOOD_SEARCH) {
+                    for (int s = 0; s < 2; s++) {
+                        const uint8_t *f = s ? pr : pl;
+                        int x0 = 99, x1 = -1, y0 = 999, y1 = -1;
+                        for (int y = 0; y < SCREEN_PH; y++)
+                            for (int x = 0; x < SCREEN_PW; x++)
+                                if (pbit(f, SCREEN_PW, x, y)) {
+                                    if (x < x0) x0 = x;
+                                    if (x > x1) x1 = x;
+                                    if (y < y0) y0 = y;
+                                    if (y > y1) y1 = y;
+                                }
+                        if (x1 < 0) continue;
+                        int off = abs((x0 + x1) - (SCREEN_PW - 1)) / 2;
+                        if (off > worst_off) worst_off = off;
+                        if (m != MOOD_HAPPY && m != MOOD_TIRED && m != MOOD_FAULT && y1 - y0 <= x1 - x0) short_eyes++;
+                    }
+                }
+            }
+        }
+    printf("  every mood and glance: %d frames lost pixels at the 64-column edge; worst centring %d px (looking ahead)\n",
+           lost, worst_off);
+    CHECK(lost == 0, "%d frames clipped", lost);
+    CHECK(worst_off <= 2, "eye %d px off the screen's middle", worst_off);
+    CHECK(short_eyes == 0, "%d eyes not taller than wide", short_eyes);
+
+    // The gauge and CAL NEEDED fit the 64-px canvas whole: the same pixels as on the 128-wide face, all inside
+    static uint8_t wide[SCREEN_BYTES];
+    const float pcts[3] = {100.0f, 47.0f, 5.0f};
+    for (int k = 0; k < 3; k++) {
+        memset(p, 0, sizeof p), memset(wide, 0, sizeof wide);
+        hud_battery(p, SCREEN_PW, SCREEN_PH, pcts[k], k == 1, 0);
+        hud_battery(wide, 128, 64, pcts[k], k == 1, 0);
+        CHECK(count_bits(p) == count_bits(wide) && count_bits(p) > 20, "gauge at %.0f %% clipped on the portrait screen",
+              pcts[k]);
+        bool top_right = true;
+        for (int y = 8; y < SCREEN_PH; y++)
+            for (int x = 0; x < SCREEN_PW; x++)
+                if (pbit(p, SCREEN_PW, x, y)) top_right = false;
+        CHECK(top_right, "gauge below the top 8 rows");
+    }
+    memset(p, 0, sizeof p), memset(wide, 0, sizeof wide);
+    hud_text(p, SCREEN_PW, SCREEN_PH, 1, 1, "CAL NEEDED");
+    hud_text(wide, 128, 64, 1, 1, "CAL NEEDED");
+    CHECK(count_bits(p) == count_bits(wide) && count_bits(p) > 30, "CAL NEEDED clipped on the portrait screen");
+
+    // What the firmware sends: idle eyes for 8 s through split, portrait and the turn to each module
+    static uint8_t nl[SCREEN_BYTES], nr[SCREEN_BYTES];
+    screens_tx_t tx;
+    memset(&tx, 0, sizeof tx);
+    screens_forget(&tx, 0), screens_forget(&tx, 1);
+    const uint8_t *const target[2] = {nl, nr};
+    int total = 0, slow = 0;
+    eyes_reset();
+    for (uint32_t ms = 0; ms <= 8000; ms += 80) {
+        eyes_draw(face, MOOD_IDLE, 0, ms);
+        screens_face_to_portraits(face, pl, pr);
+        screens_to_native(SCREEN_LEFT, pl, nl, false), screens_to_native(SCREEN_RIGHT, pr, nr, false);
+        fake_bytes = 0;
+        int k = 0;
+        while (k < 16 && !screens_send(&tx, target, 128, fake_send)) k++;
+        if (k > 6) slow++;
+        if (ms > 0) total += fake_bytes;
+        CHECK(!memcmp(fake_screen[0], nl, SCREEN_BYTES) && !memcmp(fake_screen[1], nr, SCREEN_BYTES), "portrait frame at %u ms not sent", ms);
+    }
+    printf("  portrait idle eyes for 8 s: %d bytes sent, %.0f a frame; %d frames took over 6 ticks\n", total,
+           (float)total / 100.0f, slow);
+    CHECK(total < 100 * 2048 / 2, "portrait idle eyes cost %d bytes", total);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) { // test_logic <scenario number> prints one run in detail
         const scenario_t *c = &scenarios[atoi(argv[1])];
@@ -951,6 +1078,7 @@ int main(int argc, char **argv) {
     test_vbatt();
     test_ident();
     test_screens();
+    test_portrait();
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

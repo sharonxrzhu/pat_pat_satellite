@@ -12,7 +12,7 @@ for s in /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk(N); do export SD
 PT=$(dirname "$(find "$HOME/.pico-sdk/picotool" -name picotoolConfig.cmake | head -1)")
 variants=("$@")
 (( ${#variants} )) || variants=(VBAT_SENSE=0 VBAT_SENSE=1 REMOTE_ENABLE=0 REMOTE_ENABLE=1 SOLAR_SENSE=0 SOLAR_SENSE=1
-                              BODY_COMPASS=0 BODY_COMPASS=1 "REMOTE_ENABLE=1;VBAT_SENSE=0;SOLAR_SENSE=0;BODY_COMPASS=0")
+                              BODY_COMPASS=0 BODY_COMPASS=1 SCREEN_ROT_FLIP=1 "REMOTE_ENABLE=1;VBAT_SENSE=0;SOLAR_SENSE=0;BODY_COMPASS=0")
 bad=0
 for v in $variants; do
     dir="build-switches/${v//[;=]/_}"

@@ -156,10 +156,19 @@ Screens:
   its screen's middle. Checked on the host for every mood of Nina's eyes (no pixel lost, each eye centred within a
   column). **Xinrong's face is not host-tested** (it needs the Pico); its eyes have a 10-column gap, which the split
   needs.
+- **Portrait (2026-12-07):** both screens stand on end, each header pointing in toward the other eye.
+  `screens_portrait()` shows the 64 columns round each split eye and stretches it 2x tall (Nina's 36 x 40 eye shows
+  36 x 80); `screens_to_native()` turns that into the module's own bytes, and `to_module()` in screens.c is the one
+  place the mounting lives. Both eyes upside down: `SCREEN_ROT_FLIP 1` in config.h. Only one: that module is in the
+  other way round. A glance moves the eye 10 px now (was 16), so a full glance, even startled, stays on the screen
+  (host-tested for every mood). Two-colour (yellow strip) modules would put the strip down the inner edge of each
+  eye: use single-colour ones. Xinrong's face is cut to the same 64 columns; untested, its widest glances may clip.
 - **I2C0 time:** each tick sends at most 128 bytes of *changed* columns over both screens (the same wire time one
   full page took before); a new frame is drawn every 80 ms once the last one is out, else at most every 250 ms. Idle
-  eyes cost about 34 bytes a frame, so it stays at 12 frames a second unless the whole face changes.
-- **The battery gauge sits top right of the right eye; "CAL NEEDED" blinks top left of the left eye.**
+  eyes cost about 58 bytes a frame (portrait; 34 before), so it stays at 12 frames a second except for a few
+  frames round a blink or glance.
+- **The battery gauge sits top right of the right eye; "CAL NEEDED" blinks top left of the left eye** (both drawn on
+  the portrait canvas, the right way up).
 
 Virtual battery and the rest:
 
@@ -188,7 +197,7 @@ Nothing in v2 has run on the satellite. In rough bring-up order:
 
 1. **3S pack and the divider:** `status` volts against a meter; the 9.9 V cutoff; "no battery" with the switch off.
 2. **Both eye screens:** 0x3D answers (resistor moved), the eyes come out uncrossed and centred, no stray lines,
-   the gauge and CAL NEEDED; Xinrong's face split (`face xinrong`); the frame rate with both screens (watch a blink).
+   the gauge and CAL NEEDED; **both eyes the right way up and tall** (both upside down: `SCREEN_ROT_FLIP 1`); Xinrong's face split (`face xinrong`); the frame rate with both screens (watch a blink).
 3. **The two wing buses** (`test i2c`, bench `i` / `l`): all four sensors at the right addresses, edges fast enough
    with only the GY-302 pull-ups (add 4.7k if not), no read errors through the hinge wiring.
 4. **The light signs:** torch out on the left / right (`SUN_SIGN`), above/below each wing (`WING_TILT_SIGN_*`).

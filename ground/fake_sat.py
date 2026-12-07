@@ -40,13 +40,13 @@ def load_eyes():
         return None
     lib.eyes_draw.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_float, ctypes.c_uint32]
     lib.eyes_draw.restype = None
-    try:  # v2: the split onto the two eye screens, and the gauge, as the firmware does them
-        lib.screens_split.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
-        lib.screens_split.restype = None
-        lib.hud_battery.argtypes = [ctypes.c_char_p, ctypes.c_float, ctypes.c_bool, ctypes.c_uint32]
+    try:  # v2: the two portrait eye screens, and the gauge, as the firmware does them
+        lib.screens_face_to_portraits.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+        lib.screens_face_to_portraits.restype = None
+        lib.hud_battery.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_bool, ctypes.c_uint32]
         lib.hud_battery.restype = None
     except AttributeError:
-        print("libeyes.dylib is from before v2: rerun satellite_combined/test/run.sh", flush=True)
+        print("libeyes.dylib is from before the portrait screens: rerun satellite_combined/test/run.sh", flush=True)
         return None
     return lib
 
@@ -133,7 +133,7 @@ class Sat:
         self.sun = 0.0
         self.mood_override = None
         self.screen_ms = 0
-        self.frame = bytes(2048)  # the two eye screens, left then right
+        self.frame = bytes(2048)  # the two portrait eye screens, left then right
         self.body_cal = 0
         self.calbody_until = 0.0
         self.solar = True       # SOLAR_SENSE 1
@@ -179,8 +179,8 @@ class Sat:
         while True:
             if self.eyes:
                 self.eyes.eyes_draw(buf, MOODS.index(self.mood()), self.sun / 45.8, self.ms() & 0xFFFFFFFF)
-                self.eyes.screens_split(buf, left, right)
-                self.eyes.hud_battery(right, 100 * self.vb_j / VB_CAPACITY_J, self.vb_in > VB_LOAD_W, self.ms() & 0xFFFFFFFF)
+                self.eyes.screens_face_to_portraits(buf, left, right)  # 64 x 128 each, as the viewer sees them
+                self.eyes.hud_battery(right, 64, 128, 100 * self.vb_j / VB_CAPACITY_J, self.vb_in > VB_LOAD_W, self.ms() & 0xFFFFFFFF)
                 self.frame = left.raw + right.raw
             time.sleep(0.08)
 

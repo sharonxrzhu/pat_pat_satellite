@@ -308,29 +308,39 @@ def enc_spacer():
 # ---------------------------------------------------------------- front panel
 OLED_W, OLED_H = 27.5, 27.75
 GLASS_W, GLASS_H, GLASS_T, GLASS_TOP, LIT_H = 27.0, 19.21, 1.4, 3.37, 15.1
-DISP_Y = 150.0
+DISP_Y = 144.0               # lowered 6 mm for the portrait eyes: the mask stays clear of the switch nut
 SWITCH_Y = 170.0
 TOUCH_Y = 108.0
-MASK_W, MASK_H, MASK_T = 78.0, 25.0, 0.8
+MASK_W, MASK_H, MASK_T = 63.0, 37.0, 0.8
 EYE_X = 18.0                  # two OLEDs, one eye each: left at 0x3C, right at 0x3D (address resistor moved), both on I2C0
+# Both OLEDs stand portrait (Nina, 2026-12-07): each turned a quarter turn so its header points in, toward the other eye.
+# Module frame: `a` runs from the lit centre toward the header, `c` across it (up the face).
+OLED_A_TOP = LIT_H / 2 + GLASS_TOP   # header edge of the module from the lit centre: 10.92
+OLED_A_BOT = OLED_A_TOP - OLED_H     # far edge: -16.83
+
+
+def eye_box(ex, a0, a1, c0, c1, z0, z1):
+    """A box in an eye's module frame: `a` toward its header (toward x = 0), `c` up the face."""
+    s = 1 if ex > 0 else -1
+    x0, x1 = sorted((ex - s * a0, ex - s * a1))
+    return box(x0, x1, DISP_Y + c0, DISP_Y + c1, z0, z1)
 
 
 def front_panel():
-    """Front face. Slides down into grooves in the two front rails and under the deck: no screws. Two OLEDs, one per eye, each
-    drops into its own rim on the back (glass in a pocket, lit area through a window, a dot of hot glue on the rim); the
+    """Front face. Slides down into grooves in the two front rails and under the deck: no screws. Two OLEDs, one per eye, stood
+    portrait (headers in), each drops into its own rim on the back (glass in a pocket, lit area through a window, a dot of hot glue on the rim); the
     toggle switch on top is the pet's antenna (its nut clamps the panel); Xinrong's TTP223 touch pad sits in a pocket 1.2 mm
-    under the tummy ring. Print face down (the eye-mask pocket is a 25 mm bridge, fine on the P1P)."""
+    under the tummy ring. Print face down (the eye-mask pocket is a 37 mm bridge, fine on the P1P)."""
     p = box(-PANEL_X, PANEL_X, BASE_TOP + 0.2, PANEL_TOP, PANEL_Z0, PANEL_Z1)
-    top = DISP_Y + LIT_H / 2 + GLASS_TOP
-    bot = top - OLED_H
-    gt = top - GLASS_TOP
+    at, ab, hw = OLED_A_TOP, OLED_A_BOT, OLED_W / 2
     for ex in (-EYE_X, EYE_X):
-        rim = box(ex - OLED_W / 2 - 1.4, ex + OLED_W / 2 + 1.4, bot - 1.4, top + 1.4, PANEL_Z0 - 3.0, PANEL_Z0 + 0.01)
-        p += rim - box(ex - OLED_W / 2 - 0.2, ex + OLED_W / 2 + 0.2, bot - 0.2, top + 0.2, PANEL_Z0 - 4, PANEL_Z0 + 0.02)
+        rim = eye_box(ex, ab - 1.4, at + 1.4, -hw - 1.4, hw + 1.4, PANEL_Z0 - 3.0, PANEL_Z0 + 0.01)
+        p += rim - eye_box(ex, ab - 0.2, at + 0.2, -hw - 0.2, hw + 0.2, PANEL_Z0 - 4, PANEL_Z0 + 0.02)
     for ex in (-EYE_X, EYE_X):
-        p -= box(ex - 6.0, ex + 6.0, top - 4.0, top + 2.0, PANEL_Z0 - 4, PANEL_Z0 + 0.02)      # header clearance in the rim
-        p -= box(ex - GLASS_W / 2 - 0.2, ex + GLASS_W / 2 + 0.2, gt - GLASS_H - 0.2, gt + 0.2, PANEL_Z0 - 0.01, PANEL_Z0 + GLASS_T + 0.2)
-        p -= rounded_slot(ex, DISP_Y, PANEL_Z0, PANEL_Z1 + 1, GLASS_W, LIT_H, 0.6)
+        p -= eye_box(ex, at - 4.0, at + 2.0, -6.0, 6.0, PANEL_Z0 - 4, PANEL_Z0 + 0.02)             # header clearance in the rim
+        p -= eye_box(ex, LIT_H / 2 - GLASS_H - 0.2, LIT_H / 2 + 0.2, -GLASS_W / 2 - 0.2, GLASS_W / 2 + 0.2,
+                     PANEL_Z0 - 0.01, PANEL_Z0 + GLASS_T + 0.2)                                       # glass pocket
+        p -= rounded_slot(ex, DISP_Y, PANEL_Z0, PANEL_Z1 + 1, LIT_H, GLASS_W, 0.6)                    # tall lit window
     p -= rounded_slot(0, DISP_Y, PANEL_Z1 - MASK_T, PANEL_Z1 + 1, MASK_W + 0.3, MASK_H + 0.3, 4.0)
     p -= rod((0, SWITCH_Y, PANEL_Z0 - 1), (0, SWITCH_Y, PANEL_Z1 + 1), 3.15)
     p -= box(-8.5, 8.5, TOUCH_Y - 6.5, TOUCH_Y + 6.5, PANEL_Z0 - 1, PANEL_Z1 - 1.2)
@@ -343,7 +353,7 @@ def eye_mask():
     """Matte black inlay round both eyes, glued into its pocket. Print in black, 0.12 mm layers, ironed."""
     m = rounded_slot(0, DISP_Y, PANEL_Z1 - MASK_T, PANEL_Z1, MASK_W, MASK_H, 3.9)
     for ex in (-EYE_X, EYE_X):
-        m -= rounded_slot(ex, DISP_Y, PANEL_Z1 - MASK_T - 1, PANEL_Z1 + 1, GLASS_W, LIT_H, 0.6)
+        m -= rounded_slot(ex, DISP_Y, PANEL_Z1 - MASK_T - 1, PANEL_Z1 + 1, LIT_H, GLASS_W, 0.6)
     return m
 
 
