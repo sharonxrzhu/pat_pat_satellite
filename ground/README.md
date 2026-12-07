@@ -2,8 +2,10 @@
 
 Runs on the Mac. Talks to the satellite over Wi-Fi, Bluetooth or the USB cable, shows it live in a browser page,
 runs the self-tests, and sends new firmware over Wi-Fi. Uses the Python that ships with macOS. Made for the
-`satellite_combined` firmware on `ninas-branch`: X15 remote off (`REMOTE_ENABLE 0`), no battery divider
-(`VBAT_SENSE 0`), solar reading off (`SOLAR_SENSE 0`), bottom compass off (`BODY_COMPASS 0`).
+v2 `satellite_combined` firmware (branch `v2`): 3S pack read through the divider (`VBAT_SENSE 1`), solar reading on
+(`SOLAR_SENSE 1`), bottom compass on (`BODY_COMPASS 1`), X15 remote off (`REMOTE_ENABLE 0`), eight wing light
+sensors (a 4-quadrant strip at each wing tip), two eye screens, a virtual battery the wings charge, and `cal`.
+Builds with the switches the other way still work: the cards and parts for what is switched off go grey.
 
 ## Over Wi-Fi
 
@@ -41,11 +43,16 @@ Three tabs in the menu bar.
 
 ### Dashboard
 
-- **Live:** sun error, wheel speed, gyro, the three light sensors, wing power and angles, charts of the last 60 s.
-  The battery card says *Not measured* (no divider) and shows the tiredness score instead; the body card says the
-  compass is switched off. The body calibration buttons only show when `BODY_COMPASS` is 1.
-- **Commands:** point, stop, wheel rpm, wings, each wing's angle, beep, calibrate gyro, clear fault, *Read the solar
-  panels* (`solar on`/`off`), the face (Xinrong's or Nina's), and the mood.
+- **Live:** sun error, wheel speed, gyro, light (each wing's sensors averaged, and the rear), the eight wing sensors
+  (UI DI UO DO per wing, and which wings gave the yaw), each wing's tilt error, wing power and angles, the battery
+  (volts), the virtual battery (%, mW in and out), whether `cal` is still owed, the body angle from the bottom
+  compass, charts of the last 60 s. The two eye screens show side by side (*Show the screen*). With
+  `VBAT_SENSE 0` the battery card shows the tiredness score instead; the body calibration buttons only show when
+  `BODY_COMPASS` is 1.
+- **Commands:** point, stop, wheel rpm, wings, each wing's angle, beep, calibrate gyro, *Calibrate (cal)* (the wheel
+  pulses: battery on, body free; saved in flash), *Check still* (`cal still`), *Measure inertia* (`id inertia`),
+  *Measure drag* (`id drag`), clear fault, *Read the solar panels* (`solar on`/`off`), the face (Xinrong's or
+  Nina's), and the mood.
 - **Send the latest build over Wi-Fi:** stops the motor, then sends `satellite_combined/build/satellite.bin` with
   `tools/flash_wifi.py` (run `satellite_combined/build.sh` first). The output shows in the console.
 - **Checks:** *Check everything* runs every self-test that doesn't move anything; *Wings* and *Wheel* ask first.
@@ -77,14 +84,19 @@ it; *What this watches for* lists every check. The tab shows how many parts are 
 | Ground link | Telemetry age, Wi-Fi signal (−70 / −80 dBm), bytes dropped, radio failed |
 | Pico 2 W | Last restart cause (brown-out, watchdog, power-on), restarts while running, motor core tick rate (5 kHz), late ticks |
 | I2C0, I2C1 buses | Real bus speed (400 kHz), bus held low at start-up, every chip on a bus failing at once |
+| Wing buses ×4 (software I2C) | Each pair's bus (right inner GP18/19, right outer GP22/GP7, left inner GP16/17, left outer GP20/21): held low at start-up (slow pull-ups), neither sensor answering |
 | Gyro (MPU-6050) | Not answering, frozen readings (asleep after a supply dip, auto re-woken), saturation, bias (spec ±20 °/s), noise and drift at rest, read errors |
-| Light sensors (BH1750 ×3) | Not answering (ADDR pin), saturated at 54 612 lux, 0 while the others see light, identical to another sensor (address clash), stuck, read errors |
+| Wing light sensors (BH1750 ×4 a wing) | Each of UI DI UO DO: reading or dropped out, saturated, read errors, its `cal` gain (far from 1: dirt or a shadow), upper and lower identical (address clash), fewer than two left (the wing tracks on power), tilt error and whether the wing gave its own yaw |
+| Rear light (BH1750) | Not answering, saturated, 0 while the others see light, stuck, read errors |
 | Wheel encoder (AS5600) | Not answering, magnet missing / too weak / too strong (STATUS MD, ML, MH, re-read every second), AGC (best near 64 of 128 at 3.3 V), magnitude, angle jitter with the wheel still, frozen angle while driven, read error rate, pole pairs measured |
 | Motor driver (SimpleFOC Mini) | nFT low (under-voltage lockout ~6.3 V, over-current, heat), EN left on |
 | Wheel motor (2204) | Every motor fault with its likely causes, not keeping up with the asked speed, near 2000 rpm |
-| Battery | Not measured in this build: shows tiredness, and flags a low pack from the driver's lockout, a brown-out restart, or a rotor that would not move |
-| Solar panels | Off in this build; when on: clipped at 3.3 V, nothing in bright light, one panel far below the other |
-| Screen (SSD1306) | Answered at start-up, failed or cut-off writes per second (they leave stray dots and lines) |
+| Battery (3S) | Volts and volts a cell, on USB only, under the cutoff (9.9 V). With `VBAT_SENSE 0`: tiredness, and a low pack inferred from the driver's lockout, a brown-out restart, or a rotor that would not move |
+| Solar panels | Clipped at 3.3 V, nothing in bright light, one panel far below the other; grey with the reading off |
+| Eye screens ×2 (SSD1306) | Left 0x3C and right 0x3D each answered at start-up (0x3D: the address resistor moved), failed or cut-off writes per second |
+| Bottom compass (GY-271) | Answering, chip, calibrated, maxed out (magnet too close), only Earth's field (stand magnet missing) |
+| Calibration and system ID | Saved in flash or not (CAL NEEDED), signs and gyro scale against config.h, measured inertia and drag, the last `cal`/`id` checks |
+| Virtual battery | Charge, power in and out, empty (tired face) |
 | Servos, LED, buzzer | What the satellite can tell (pulses on), and what to watch for by eye |
 | Touch pad (TTP223) | Stuck on for 10 s (touched at power-up, or the toggle jumper) |
 
@@ -105,8 +117,10 @@ Each session writes to `ground/logs/` (git ignores it):
 
 ## Without the satellite
 
-`fake_sat.py` pretends to be this build over Wi-Fi, with made-up numbers. Its screen is drawn by the firmware's own
-`eyes.c`: run `satellite_combined/test/run.sh` once (with zsh) to build it for the Mac.
+`fake_sat.py` pretends to be this build over Wi-Fi, with made-up numbers: a bulb 15° up sweeping round, the eight
+wing sensors seeing it by a cosine, the virtual battery, the compass, `cal`, `cal gains`, `id inertia`, `id drag`
+with made-up results. Its screens are drawn by the firmware's own `eyes.c`, split by `screens.c` and with `hud.c`'s
+gauge: run `satellite_combined/test/run.sh` once (with zsh) to build them for the Mac.
 
 ```bash
 /usr/bin/python3 ground/fake_sat.py
@@ -117,8 +131,9 @@ Each session writes to `ground/logs/` (git ignores it):
 ```
 
 To see the Health page go red without breaking anything, type in the console `fake break <part>` (and
-`fake fix <part>` or `fake fix all`). Parts: gyro, frozen, saturate, rear, left, right, enc, magnet, weak,
-nomagnet, nft, i2c1, slowbus, oled, oledbus, brownout, late, wifi, touch.
+`fake fix <part>` or `fake fix all`). Parts: gyro, frozen, saturate, rear, left, right (that wing's outer
+pair: it aims on its inner pair alone), compass, enc, magnet, weak, nomagnet, nft, i2c1, slowbus, oled (left eye),
+oled2 (right eye), oledbus, brownout, late, wifi, touch.
 
 ## Protocol
 
@@ -126,17 +141,25 @@ Lines of text, both ways, the same as the USB serial port. Over Wi-Fi: TCP port 
 Bluetooth LE: the Nordic UART service, advertising as "PatPat".
 
 - `TEL {json}`: telemetry, after `tele on <hz>`. Keys: `t` (ms), `mode` (idle, point, wheel, turn), `point`,
-  `motor`, `fault`, `sun` (°), `gyro` (rad/s), `wheel` and `cmd` (rpm). All three are + = anticlockwise seen from above, `volts`, `lux` [front left, front right,
-  rear], `wing_uw`, `wing_mv`, `wing_deg`, `wing_state` [right, left], `vbat` (`null`: not measured), `body`,
-  `body_cal`, `body_g`, `body_sat`, `calbody`, `low_battery`, `seen` {part: 0|1}, `loop_us`, `late`, `mood`,
-  `turn` (°/s asked), `solar`, `compass`, `vbat_sense`, `tired` (%), `is_tired`, `remote`, `face`.
+  `motor`, `fault`, `sun` (°), `gyro` (rad/s), `wheel` and `cmd` (rpm). All three are + = anticlockwise seen from above, `volts`, `lux` [left wing mean, right
+  wing mean, rear], `wlux` [right UI DI UO DO, left UI DI UO DO], `tilt` [right, left] (°, + = light above the
+  cells), `tilt_ok`, `yaw_ok` [right, left] (that wing gave its own yaw), `view` (0 dark, 1 behind, 2 ahead),
+  `wing_uw`, `wing_mv`, `wing_deg`, `wing_state` [right, left], `vbat` (`null`: not measured), `body`, `body_cal`,
+  `body_g`, `body_sat`, `calbody`, `low_battery`, `seen` {part: 0|1; `left`/`right`: that wing has a whole pair
+  reading}, `loop_us`, `late`, `mood`, `turn` (°/s asked), `solar`, `compass`, `vbat_sense`, `tired` (%),
+  `is_tired`, `remote`, `face`, `vbatt` (%), `vb_in_mw`, `vb_load_mw`, `vb_charging`, `vb_low`, `cal_needed`.
 - `HEALTH {json}`: once a second with telemetry on. `up` (s), `reset`, `i2c_hz` [bus 0, bus 1], `i2c_clear`,
-  `gyro` {ok, raw, same, err, reinit, bias}, `rear` {ok, raw, err}, `front_err` [left, right],
+  `gyro` {ok, raw, same, err, reinit, bias}, `rear` {ok, raw, err},
+  `wing_light` {ok, seen, raw, err, reinit, gain: 8 each in `wlux`'s order; bus_clear [right inner, right outer,
+  left inner, left outer]},
   `enc` {jit, raw, err, status, agc, mag, pp, pp_want}, `drv` {nft, en, fault_rpm}, `core1` {ticks, worst, late},
-  `servo`, `wing_clip`, `oled`, `oled_err`, `touch`, `pats`, `wifi` {mode, rssi, client, dropped}, `ble`, `ota`.
+  `servo`, `wing_clip`, `oled` (both screens), `oleds` [left, right], `oled_err`, `touch`, `pats`,
+  `wifi` {mode, rssi, client, dropped}, `ble`, `ota`, `cal` {saved, needed, have, last, gyro_sign, gyro_scale,
+  wheel_sign, defaults, j_body, drag_mnm}, `compass` {on, ok, chip, cal, deg, gauss, sat}.
 - `TEST BEGIN <which>`, then `TEST <name> <PASS|FAIL|WARN|LOOK|SKIP> <detail>` per check, then
   `TEST END pass=N fail=N warn=N look=N`.
-- `EYES <base64>`: the OLED's 1024-byte frame, after `screen on <hz>`.
+- `EYES <base64>`: the two eye screens, 2048 bytes (left screen's frame, then the right one's), after
+  `screen on <hz>`. (Before v2: one 1024-byte frame; the page draws either.)
 - Beacon: `PATPAT <ip> 4242 free|busy` on UDP port 4243, once a second.
 
 ## Flashing new firmware over Wi-Fi
