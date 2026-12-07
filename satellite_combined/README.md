@@ -48,6 +48,25 @@ Health page judges every part once a second from a new `HEALTH` telemetry line a
 - Read errors are counted for the rear and front light sensors and the encoder; the last restart cause (brown-out,
   watchdog, power-on) is read from the RP2350's POWMAN.
 
+**Directions and calibration, measured on the satellite (2026-12-07, over USB, motor off).** Everything reads
+**+ = anticlockwise seen from above**: the gyro, the body rate, the wheel speed (`wheel <rpm>`, telemetry `wheel`
+and `cmd`, `status`, the log), and `turn`.
+
+| Setting (`src/config.h`) | Was | Now | How it was measured |
+| --- | --- | --- | --- |
+| `GYRO_SIGN` | 1 | **−1** | Turning the satellite clockwise read positive. With 1 the turn and pointing loops would push the body the wrong way |
+| `GYRO_SCALE` | none | **1.0764** | Full hand turns against a marker read 335.3° and 333.6° for 360° (the gyro reads 7 % low). After the fix a full anticlockwise turn read +367° |
+| `WHEEL_SIGN` | 1 | **−1** | Turning the wheel anticlockwise by hand counted the encoder down. Its meaning is now "+1 if the encoder counts up for anticlockwise"; with 1 the wheel's momentum was taken the wrong way round |
+
+Also checked by hand: the wheel encoder counted 4109 for one turn (4096 is exact; stopped about 1° past the
+mark), smoothly, with the magnet's field even all the way round (2056–2141, so it is centred) and AGC 69–85 of 128.
+Gyro at rest: 0.03 °/s noise, 0.01° drift in 5 s. Not checked yet: `SUN_SIGN` (torch on each sensor), the wheel
+under power and the wings (battery was charging).
+
+**OLED line fixed.** Each 129-byte screen page takes 2.9 ms at 400 kHz but I2C0 writes were cut off at 2 ms, so
+every page was aborted part-way and left a dotted line on the screen. Writes now get twice their wire time:
+0 failed writes measured, from about 100 a second.
+
 **Flashing over Wi-Fi.** Once over USB: `./flash_usb_first.sh` (gives the flash two slots, A and B). After that,
 with the wheel stopped: `./build.sh && python3 ../tools/flash_wifi.py --stop`. The new build goes into the spare
 slot and boots on trial; if it doesn't get its radio up within the boot ROM's 16 s window, the old firmware comes

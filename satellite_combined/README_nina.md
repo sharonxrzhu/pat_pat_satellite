@@ -237,11 +237,14 @@ thing, so a failure points at one cause.
 2. **Add I2C boards one at a time.** Each should flip to 1 in `seen:`. The OLED should show eyes; if upside
    down, change `0xA1, 0xC8` in `sensors.c` to `0xA0, 0xC0`.
 3. **Check signs, motor off.** Run `status` after each and fix `src/config.h`:
-   - Turn the satellite anticlockwise from above: gyro should read positive, otherwise flip `GYRO_SIGN`.
+   - Turn the satellite anticlockwise from above: gyro should read positive, otherwise flip `GYRO_SIGN`
+     (this satellite: −1, and `GYRO_SCALE` 1.0764 from full turns against a marker).
+   - Turn the wheel anticlockwise from above by hand: the wheel rpm should read positive, otherwise flip
+     `WHEEL_SIGN` (this satellite: −1).
    - Torch on the left sensor: sun error should be positive, otherwise flip `SUN_SIGN`.
 4. **Battery on, satellite resting.** `status` should read the true pack voltage (check with a multimeter).
 5. **Motor, satellite held still.** `wheel 300`. It should twitch, then spin. `status` should say 7 pole
-   pairs. Spinning anticlockwise from above should be `WHEEL_SIGN` 1. Look at `worst` in the motor loop line:
+   pairs. `wheel 300` should spin the wheel anticlockwise from above (positive is anticlockwise everywhere). Look at `worst` in the motor loop line:
    it needs to stay under 200 us, with `late` near 0.
 6. **Satellite free on its bearing.** `wheel 300`: the body should kick the other way. That is the whole
    principle working.

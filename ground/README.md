@@ -126,7 +126,7 @@ Lines of text, both ways, the same as the USB serial port. Over Wi-Fi: TCP port 
 Bluetooth LE: the Nordic UART service, advertising as "PatPat".
 
 - `TEL {json}`: telemetry, after `tele on <hz>`. Keys: `t` (ms), `mode` (idle, point, wheel, turn), `point`,
-  `motor`, `fault`, `sun` (°), `gyro` (rad/s), `wheel` and `cmd` (rpm), `volts`, `lux` [front left, front right,
+  `motor`, `fault`, `sun` (°), `gyro` (rad/s), `wheel` and `cmd` (rpm). All three are + = anticlockwise seen from above, `volts`, `lux` [front left, front right,
   rear], `wing_uw`, `wing_mv`, `wing_deg`, `wing_state` [right, left], `vbat` (`null`: not measured), `body`,
   `body_cal`, `body_g`, `body_sat`, `calbody`, `low_battery`, `seen` {part: 0|1}, `loop_us`, `late`, `mood`,
   `turn` (°/s asked), `solar`, `compass`, `vbat_sense`, `tired` (%), `is_tired`, `remote`, `face`.

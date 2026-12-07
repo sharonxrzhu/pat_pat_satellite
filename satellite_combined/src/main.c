@@ -140,7 +140,7 @@ static void print_status(void) {
     printf("mode %s, pointing %s, motor %s, fault: %s\n", mode_names[mode], point_names[point.state],
            state_names[motor.state], motor_fault_name(motor.fault));
     printf("sun error %.1f deg, gyro %.3f rad/s, wheel %.0f rpm (asked %.0f)\n", point.sun.error * RAD_TO_DEG,
-           sensors.gyro * GYRO_SIGN, motor.speed * RAD_TO_RPM, motor.target * RAD_TO_RPM);
+           sensors.gyro * GYRO_SIGN, motor.speed * WHEEL_SIGN * RAD_TO_RPM, motor.target * WHEEL_SIGN * RAD_TO_RPM);
     printf("light left %.0f right %.0f rear %.0f lux\n", motor.lux_left, motor.lux_right, sensors.lux_rear);
     printf("oled: %s, %lu writes failed\n", sensors.oled_ok ? "answered" : "not answering", (unsigned long)sensors.oled_errors);
     printf("i2c0 %lu Hz%s, i2c1 %lu Hz%s, last reset: %s\n", (unsigned long)i2c0_baud,
@@ -249,7 +249,7 @@ static void run_command(char *line) {
         rpm = clampf(rpm, -WHEEL_LIMIT_RPM, WHEEL_LIMIT_RPM);
         if (battery_ready()) {
             mode = MODE_WHEEL;
-            manual_target = rpm * RPM_TO_RAD;
+            manual_target = rpm * RPM_TO_RAD * WHEEL_SIGN; // + = anticlockwise from above, like everything else
             motor.want_run = true;
         }
     } else if (!strcmp(word, "wings") && arg && !strcmp(arg, "on")) {
@@ -690,8 +690,8 @@ static void screen_line(void) {
 
 static void log_line(uint32_t ms) {
     printf("%lu,%d,%.2f,%.4f,%.0f,%.0f,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f,%.1f,%.2f,%.1f\n", (unsigned long)ms, mode,
-           point.sun.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN, motor.speed * RAD_TO_RPM,
-           motor.target * RAD_TO_RPM, motor.lux_left, motor.lux_right, sensors.lux_rear, sensors.wing_right_uw,
+           point.sun.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN, motor.speed * WHEEL_SIGN * RAD_TO_RPM,
+           motor.target * WHEEL_SIGN * RAD_TO_RPM, motor.lux_left, motor.lux_right, sensors.lux_rear, sensors.wing_right_uw,
            sensors.wing_left_uw, wing_right.angle_deg, wing_left.angle_deg, battery_volts(),
            sensors.body_angle * RAD_TO_DEG);
 }
@@ -711,7 +711,7 @@ static void tele_line(uint32_t ms) {
            "\"remote\":%d,\"face\":\"%s\"}\n",
            (unsigned long)ms, mode_names[mode], point_names[point.state], state_names[motor.state],
            motor_fault_name(motor.fault), point.sun.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN,
-           motor.speed * RAD_TO_RPM, motor.target * RAD_TO_RPM, motor.volts, motor.lux_left, motor.lux_right,
+           motor.speed * WHEEL_SIGN * RAD_TO_RPM, motor.target * WHEEL_SIGN * RAD_TO_RPM, motor.volts, motor.lux_left, motor.lux_right,
            sensors.lux_rear, sensors.wing_right_uw, sensors.wing_left_uw, sensors.wing_right_mv, sensors.wing_left_mv,
            wing_right.angle_deg, wing_left.angle_deg, servos_live[0] ? wing_names[wing_right.state] : "limp",
            servos_live[1] ? wing_names[wing_left.state] : "limp", vbat_json, sensors.body_angle * RAD_TO_DEG,
@@ -750,7 +750,7 @@ static void health_line(uint32_t ms) {
            (unsigned long)sensors.rear_errors, (unsigned long)motor.light_errors[0], (unsigned long)motor.light_errors[1],
            motor.enc_jitter, motor.enc_raw, (unsigned long)motor.enc_errors, motor.enc_status, motor.enc_agc, motor.enc_magnitude,
            motor.pole_pairs_seen, POLE_PAIRS, gpio_get(PIN_NFT), gpio_get_out_level(PIN_EN),
-           motor.fault_speed * RAD_TO_RPM, (unsigned long)motor.ticks, (unsigned long)motor.worst_tick_us,
+           motor.fault_speed * WHEEL_SIGN * RAD_TO_RPM, (unsigned long)motor.ticks, (unsigned long)motor.worst_tick_us,
            (unsigned long)motor.overruns, servos_live[0], servos_live[1], sensors.wing_right_clipped,
            sensors.wing_left_clipped, sensors.oled_ok, (unsigned long)sensors.oled_errors, gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
            link_rssi(), link_client(), link_dropped(), ble_connected(), ota_busy());

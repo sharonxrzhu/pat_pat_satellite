@@ -72,7 +72,8 @@
 #define GYRO_SIGN -1.0f // +1 if turning the satellite anticlockwise from above reads positive. Measured 2026-12-07:
                         // clockwise read positive on this satellite, so -1
 #define GYRO_SCALE 1.0764f // full hand turns against a marker read 335.3 and 333.6 deg for 360: this gyro reads 7 % low
-#define WHEEL_SIGN 1.0f // +1 if `wheel 300` spins the wheel anticlockwise from above
+#define WHEEL_SIGN -1.0f // +1 if the encoder counts up when the wheel turns anticlockwise seen from above.
+                         // Measured 2026-12-07 by hand: anticlockwise counted down, so -1
 
 // Bottom compass calibration. `calbody` measures it and prints a "BODYCAL ..." line; the ground station keeps that
 // and sends it back each time it connects. To keep it with no station, paste the numbers after "BODYCAL v1" here:
