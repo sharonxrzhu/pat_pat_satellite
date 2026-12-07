@@ -6,3 +6,5 @@ __pycache__/
 *.pyc
 external/
 build-test/
+ground/logs/
+ground/body_cal.txt

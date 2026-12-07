@@ -144,4 +144,10 @@ def _port_open(host):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ConnectionRefusedError:
+        sys.exit("the satellite refused the connection: is it this build, with Wi-Fi flashing set up "
+                 "(flash_usb_first.sh once over USB)? Nothing was changed.")
+    except (socket.timeout, OSError) as e:
+        sys.exit(f"could not reach the satellite ({e}): on its Wi-Fi? Nothing was changed.")
