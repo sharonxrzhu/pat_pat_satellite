@@ -427,7 +427,7 @@ static void check_battery(void) {
     tiredness_step(); // [combined]
     // [combined] Unread pack: assume it is full (4.2 V a cell). The motor turns volts into current through vbus, so
     // assuming the nominal 7.4 V on a full 8.4 V pack would push about 13 % past MOTOR_MAX_AMPS
-    motor.vbus = 4.2f * BATTERY_CELLS;
+    motor.vbus = MOTOR_SUPPLY_V > 0.0f ? MOTOR_SUPPLY_V : 4.2f * BATTERY_CELLS; // the step-up holds 12 V whatever the pack
     return;
 #endif
     float v = battery_volts();
@@ -440,7 +440,7 @@ static void check_battery(void) {
         beep(1000);
         printf("battery low, motor off\n");
     }
-    if (v >= VBAT_PRESENT) motor.vbus = v;
+    if (v >= VBAT_PRESENT) motor.vbus = MOTOR_SUPPLY_V > 0.0f ? MOTOR_SUPPLY_V : v;
     // The reading fell to nothing with the motor running: the divider wire or GP26 came off, and the cutoff above
     // can no longer see the pack. Stop rather than run the pack flat unseen.
     else if (mode != MODE_IDLE && motor.state == MOTOR_RUN) {

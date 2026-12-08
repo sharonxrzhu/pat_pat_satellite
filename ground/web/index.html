@@ -810,7 +810,7 @@ const MOTOR_FAULTS = {
   'wrong pole pairs': ['Line-up measured a different number of pole pairs from POLE_PAIRS (7 for a 2204).',
     'Usually the magnet slipping on the shaft or a noisy encoder: check the magnet is glued and centred, then Clear fault.'],
   'driver': ['The SimpleFOC pulled nFT low: it shut its outputs off.',
-    'On 2S the usual cause is the pack sagging below the DRV8313\'s ~6.3 V lockout: check the DROK display under load. Else over-current (a shorted phase) or over-heating. Let it cool, then Clear fault.'],
+    'The driver runs off the 12 V step-up: if the step-up drops out (pack nearly flat, or the motor asking more than it can give) the DRV8313 locks out. Check the pack voltage. Else over-current (a shorted phase) or over-heating. Let it cool, then Clear fault.'],
   'overspeed': ['The wheel went past 2600 rpm (WHEEL_TRIP_RPM).', 'The speed loop lost control: check the encoder magnet, then Clear fault.'],
   'stall': ['Full voltage for a while and the wheel did not turn.', 'Wheel blocked or rubbing, a phase wire off, or the pack flat. Spin it by hand: it should turn freely.'],
   'main loop stopped': ['The main loop (core 0) stopped updating the wheel, so the motor core cut it.', 'A hang in the firmware: note what you did, then restart.'],
@@ -957,7 +957,7 @@ function judgeAll() {
     if (e.pp && e.pp !== e.pp_want) r.issues.push({lvl: 'bad', what: `Line-up measured ${e.pp} pole pairs, not ${e.pp_want}.`, fix: 'The magnet slips on the shaft or the angle is noisy: glue it, then Clear fault.'});
   });
 
-  part('driver', 'Motor driver (SimpleFOC Mini)', 'IN1-3 GP2-4 · EN GP5 · nFT GP6 · from the 2S pack', [/^driver$/],
+  part('driver', 'Motor driver (SimpleFOC Mini)', 'IN1-3 GP2-4 · EN GP5 · nFT GP6 · 12 V from the step-up (U3V9F12)', [/^driver$/],
     ['nFT low: fault latched (under-voltage ~6.3 V lockout, over-current, over-heat)', 'EN left on with the motor off', 'Can\'t see the pack (no divider): nFT also idles high with it unplugged'], r => {
     if (!need(r)) return;
     if (hFresh) r.rows.push(['nFT', h.drv.nft ? 'high (no fault)' : 'LOW (fault)'], ['EN', h.drv.en ? 'on' : 'off']);
@@ -991,7 +991,7 @@ function judgeAll() {
     r.lvl = 'off'; r.say = 'Not measured';
     r.rows.push(['Voltage', 'not read (no divider)'], ['Tiredness', f(t.tired) + ' %' + (t.is_tired ? ' (tired)' : '')]);
     r.issues.push({lvl: 'info', what: 'Read it on the DROK display: 8.4 V full, 7.4 V nominal, stop by 6.6 V (3.3 V a cell).', fix: 'Below about 7 V under load the driver can trip its lockout. Never store it flat or puffy.'});
-    if ((hFresh && !h.drv.nft) || t.fault === 'driver') r.issues.push({lvl: 'warn', what: 'The driver reports a fault: on 2S that is most often the pack below its ~6.3 V lockout.', fix: 'Check the DROK display, charge if under 7 V.'});
+    if ((hFresh && !h.drv.nft) || t.fault === 'driver') r.issues.push({lvl: 'warn', what: 'The driver reports a fault: the 12 V step-up may have dropped out, or the pack is nearly flat.', fix: 'Check the pack voltage, charge if under 7 V; check the step-up reads 12 V.'});
     if (hFresh && h.reset === 'brown-out') r.issues.push({lvl: 'warn', what: 'The last restart was a brown-out.', fix: 'A sagging pack can cause it: check the DROK display under load.'});
     if (t.fault === 'rotor did not move') r.issues.push({lvl: 'warn', what: 'Line-up could not move the rotor: is the pack plugged in?', fix: 'This build can\'t tell a missing pack from a broken motor.'});
   });

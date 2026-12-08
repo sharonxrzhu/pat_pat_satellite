@@ -481,7 +481,7 @@ void motor_start(void) {
     gpio_pull_up(PIN_SDA1); // weak backup for boards without their own pull-ups
     gpio_pull_up(PIN_SCL1);
 
-    motor.vbus = VBAT_NOMINAL;
+    motor.vbus = MOTOR_VBUS_START;
     motor.enc_jitter = -1; // no figure until a still second has been seen
     m.pi.kp = WHEEL_KP;
     m.pi.ki = WHEEL_KI;
@@ -489,7 +489,9 @@ void motor_start(void) {
     m.limits.ohms = MOTOR_OHMS;
     m.limits.max_amps = MOTOR_MAX_AMPS;
     m.limits.lambda = m.lambda;
-    m.limits.vmax = VBAT_NOMINAL / 1.732f * 0.95f;
+    m.limits.vmax = MOTOR_VBUS_START / 1.732f * 0.95f;
+    m.limits.max_watts = MOTOR_SUPPLY_V > 0.0f ? MOTOR_SUPPLY_MAX_W : 0.0f;
+    m.limits.no_regen = MOTOR_SUPPLY_V > 0.0f && MOTOR_SUPPLY_NO_REGEN;
 
     bool encoder_ok = false;
     for (int i = 0; i < 5 && !encoder_ok; i++) { // the first transaction after power-up can fail

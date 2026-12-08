@@ -86,6 +86,19 @@
 #define MOTOR_KV 260.0f    // listing value
 #define MOTOR_OHMS 5.0f    // ASSUMED: measure phase to phase with a multimeter, then divide by 2
 #define MOTOR_MAX_AMPS 2.0f
+// Motor supply (2026-12-08). The SimpleFOC's DRV8313 wants 8-60 V and its undervoltage cutoff can sit anywhere from
+// 6.3 to 8 V, so a 2S pack (8.4 V full, 6.6 V at cutoff) is under spec for the whole discharge. A Pololu U3V9F12
+// step-up between the pack and the SimpleFOC holds it at 12 V. MOTOR_SUPPLY_V 0: the SimpleFOC runs straight off
+// the pack again (vbus follows the pack, or a full pack while it isn't read).
+#define MOTOR_SUPPLY_V 12.0f
+// The U3V9F12 takes about 0.9 A in at most (Pololu's typical figure), so from a 2S pack near cutoff it gives about
+// 5 W. The wheel loop keeps the motor's electrical power under this (0: no limit).
+#define MOTOR_SUPPLY_MAX_W 4.0f
+// A step-up can't take energy back: braking current would charge its 12 V output with nowhere to go. 1: the wheel
+// loop never regenerates (it coasts instead, slowed by the bearings). 0 when the motor runs straight off the pack.
+#define MOTOR_SUPPLY_NO_REGEN 1
+// Volts the driver's PWM is scaled to
+#define MOTOR_VBUS_START (MOTOR_SUPPLY_V > 0.0f ? MOTOR_SUPPLY_V : VBAT_NOMINAL)
 #define ALIGN_VOLTS 2.0f   // ASSUMED: enough to pull the rotor round; raise it if alignment fails
 #define WHEEL_KP 0.3f      // V per rad/s. The simulator uses 0.05, too slow to steer the body
 #define WHEEL_KI 2.0f      // V per rad

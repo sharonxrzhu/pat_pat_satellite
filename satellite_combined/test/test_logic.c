@@ -104,7 +104,9 @@ static run_t fly(float start_deg, float seconds, plant_t p, float sun, float roo
     pointing_cfg_t cfg = default_cfg();
     pointing_init(&ctl, &cfg);
     wheel_pi_t pi = {WHEEL_KP, WHEEL_KI, 0, false};
-    motor_limits_t lim = {VBAT_NOMINAL / 1.732f * 0.95f, MOTOR_OHMS, MOTOR_MAX_AMPS, motor_lambda(MOTOR_KV)};
+    // The same limits the firmware runs with: on the 12 V step-up, its power budget and no braking into it
+    motor_limits_t lim = {MOTOR_VBUS_START / 1.732f * 0.95f, MOTOR_OHMS, MOTOR_MAX_AMPS, motor_lambda(MOTOR_KV),
+                          MOTOR_SUPPLY_V > 0.0f ? MOTOR_SUPPLY_MAX_W : 0.0f, MOTOR_SUPPLY_V > 0.0f && MOTOR_SUPPLY_NO_REGEN};
     float sun_angle = start_deg * DEG, wheel_cmd = 0, volts = 0, speed_est = 0;
     lights_t seen = lights(sun_angle, sun, room);
     float gyro_bias = 0.002f;
@@ -230,12 +232,24 @@ static void test_alignment(void) {
 static void test_wheel_limit(void) {
     printf("wheel loop limits\n");
     wheel_pi_t pi = {WHEEL_KP, WHEEL_KI, 0, false};
-    motor_limits_t lim = {6.0f, 5.0f, 0.5f, motor_lambda(MOTOR_KV)};
+    motor_limits_t lim = {6.0f, 5.0f, 0.5f, motor_lambda(MOTOR_KV), 0.0f, false};
     float v = wheel_pi_step(&pi, 200, 0, 0.001f, &lim);
     CHECK(fabsf(v - 2.5f) < 1e-4f, "stationary wheel gets R x Imax, got %f", v);
     v = wheel_pi_step(&pi, 200, 100, 0.001f, &lim);
     CHECK(fabsf(v - (2.5f + 100 * lim.lambda)) < 1e-3f, "room stays above back emf, got %f", v);
     CHECK(pi.limited && pi.integral == 0, "no windup while clamped");
+    // 12 V step-up: power under max_watts, and no braking current into the supply
+    motor_limits_t up = {12.0f / 1.732f * 0.95f, 5.0f, 2.0f, motor_lambda(MOTOR_KV), 4.0f, true};
+    for (float speed = -300; speed <= 300; speed += 25) {
+        for (float target = -300; target <= 300; target += 50) {
+            wheel_pi_t q = {WHEEL_KP, WHEEL_KI, 0, false};
+            float u = wheel_pi_step(&q, target, speed, 0.001f, &up);
+            float amps = (u - up.lambda * speed) / up.ohms, watts = 1.5f * u * amps;
+            CHECK(watts < 4.0f + 1e-3f, "speed %.0f target %.0f: %.2f W over the 4 W budget", speed, target, watts);
+            CHECK(watts > -1e-4f, "speed %.0f target %.0f: %.3f W back into the step-up", speed, target, watts);
+        }
+    }
+
 }
 
 static void test_sun(void) {
@@ -272,7 +286,7 @@ static const scenario_t scenarios[] = {
     {"seals out, 60 deg", 60, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4},
     {"seals out, -90 deg", -90, 40, 1, 0.2f, 5, 3000, 100, 0, 8, 4},
     {"seals out, sun behind", 170, 60, 1, 0.2f, 5, 3000, 100, 0, 15, 4},
-    // On the 2S pack the motor runs out of voltage sooner, so sealed bearings take about 28 s for this turn (21 s on 3S).
+    // Sealed bearings take about 25 s for this turn on the 12 V step-up with its 4 W budget (28 s straight off 2S).
     // Pat Pat flies with the seals out; this case only has to show it still gets there.
     {"sealed, sun behind", 170, 60, 1, 1, 5, 3000, 100, 0, 30, 4},
     {"seals out, sun moves 3 deg/s", 10, 60, 1, 0.2f, 5, 3000, 100, 0.05f, 8, 6},

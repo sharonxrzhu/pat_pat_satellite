@@ -29,6 +29,8 @@ float motor_torque_per_amp(float kv);
 
 // Wheel speed loop, the same shape as SimpleFOC's velocity mode and the simulator. There is no current
 // sensor, so the current limit is done with voltage: |volts - back emf| / R stays under max_amps.
+// max_watts > 0 also keeps the electrical power 1.5 * volts * amps under it (a step-up supply's budget), and
+// no_regen never lets that power go negative (braking into a supply that can't take it back: the wheel coasts).
 typedef struct {
     float kp, ki;
     float integral;
@@ -37,6 +39,8 @@ typedef struct {
 
 typedef struct {
     float vmax, ohms, max_amps, lambda;
+    float max_watts; // 0: no power limit
+    bool no_regen;
 } motor_limits_t;
 
 float wheel_pi_step(wheel_pi_t *pi, float target, float speed, float dt, const motor_limits_t *lim);

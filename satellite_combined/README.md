@@ -25,6 +25,14 @@ code review. Not run on hardware yet.
 - **Solar reading on:** `SOLAR_SENSE 1`. `status`, telemetry and the Health page show each wing's mV and µW;
   `wings on` (or `point`) tracks. `solar off` stops it until the next reset. Self-test `test adc` checks the
   ADS1115 answers and reads both wings; `test i2c` looks for it at 0x48.
+- **12 V motor supply (2026-12-08):** `MOTOR_SUPPLY_V 12`. A Pololu U3V9F12 step-up sits between the 2S pack and
+  the SimpleFOC, because the DRV8313 wants 8 V or more and its lockout can be anywhere from 6.3 to 8 V. The PWM is
+  scaled to a fixed 12 V. The step-up gives only about 5 W from a nearly flat pack, so the wheel loop keeps the motor
+  under `MOTOR_SUPPLY_MAX_W` (4 W), and it never brakes by generating (`MOTOR_SUPPLY_NO_REGEN`): the step-up can't
+  take that energy back, so the wheel coasts down on bearing drag instead. Host tests: every pointing case still
+  settles (sealed bearings, sun behind: 25 s). Set `MOTOR_SUPPLY_V 0` if the SimpleFOC goes back straight onto
+  the pack. The step-up keeps running down to 2.6 V in, so nothing stops it from running the pack flat: watch the
+  pack voltage, or fit the 100k divider resistor and set `VBAT_SENSE 1` (the ADS1115 reads it on A0).
 - **Bottom compass (GY-271) off:** `BODY_COMPASS 0`. The firmware never talks to it. Set 1 to bring it back.
 
 - **X15 remote off for now:** `REMOTE_ENABLE 0`. Nothing listens on UDP 5000. The body is turned from the

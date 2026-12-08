@@ -63,7 +63,19 @@ float wheel_pi_step(wheel_pi_t *pi, float target, float speed, float dt, const m
     float room = lim->max_amps * lim->ohms;
     float hi = emf + room < lim->vmax ? emf + room : lim->vmax;
     float lo = emf - room > -lim->vmax ? emf - room : -lim->vmax;
+    if (lim->max_watts > 0.0f) {
+        // Power 1.5 * v * (v - emf) / R stays under max_watts for v between the roots of
+        // v^2 - emf v - max_watts R / 1.5 = 0. That window always holds 0..emf, where the power is negative.
+        float s = sqrtf(emf * emf + 4.0f * lim->max_watts * lim->ohms / 1.5f);
+        if (0.5f * (emf + s) < hi) hi = 0.5f * (emf + s);
+        if (0.5f * (emf - s) > lo) lo = 0.5f * (emf - s);
+    }
     float volts = clampf(wanted, lo, hi);
+    if (lim->no_regen) {
+        // Between 0 and the back emf the current runs against the volts: the motor is a generator. Coast instead.
+        float a = emf < 0.0f ? emf : 0.0f, b = emf < 0.0f ? 0.0f : emf;
+        if (volts > a && volts < b) volts = clampf(emf, -lim->vmax, lim->vmax);
+    }
     pi->limited = volts != wanted;
     // Stop integrating while clamped, or the wheel overshoots badly once it catches up
     if (!pi->limited) pi->integral = clampf(pi->integral + pi->ki * error * dt, -lim->vmax, lim->vmax);
