@@ -482,6 +482,7 @@ DISP_Y = 144.0               # lowered 6 mm for the portrait eyes: the mask stay
 SWITCH_Y = 170.0
 TOUCH_Y = 108.0
 MASK_W, MASK_H, MASK_T = 63.0, 37.0, 0.8
+RIM_T, RIM_D, RIM_ROOT = 2.4, 4.5, 1.5   # eye rims: wall, depth behind the panel, a stepped root where they meet it
 EYE_X = 18.0                  # two OLEDs, one eye each: left at 0x3C, right at 0x3D (address resistor moved), both on I2C0
 # Both OLEDs stand portrait (Nina, 2026-12-07): each turned a quarter turn so its header points in, toward the other eye.
 # Module frame: `a` runs from the lit centre toward the header, `c` across it (up the face).
@@ -505,10 +506,11 @@ def front_panel():
     p = box(-PANEL_X, PANEL_X, BASE_TOP + 0.2, PANEL_TOP, PANEL_Z0, PANEL_Z1)
     at, ab, hw = OLED_A_TOP, OLED_A_BOT, OLED_W / 2
     for ex in (-EYE_X, EYE_X):
-        rim = eye_box(ex, ab - 1.4, at + 1.4, -hw - 1.4, hw + 1.4, PANEL_Z0 - 3.0, PANEL_Z0 + 0.01)
-        p += rim - eye_box(ex, ab - 0.2, at + 0.2, -hw - 0.2, hw + 0.2, PANEL_Z0 - 4, PANEL_Z0 + 0.02)
+        t, d = RIM_T, RIM_D
+        rim = eye_box(ex, ab - t, at + t, -hw - t, hw + t, PANEL_Z0 - d, PANEL_Z0 + 0.01)
+        rim += eye_box(ex, ab - t - RIM_ROOT, at + t + RIM_ROOT, -hw - t - RIM_ROOT, hw + t + RIM_ROOT, PANEL_Z0 - RIM_ROOT, PANEL_Z0 + 0.01)
+        p += rim - eye_box(ex, ab - 0.2, at + 0.2, -hw - 0.2, hw + 0.2, PANEL_Z0 - d - 1, PANEL_Z0 + 0.02)
     for ex in (-EYE_X, EYE_X):
-        p -= eye_box(ex, at - 4.0, at + 2.0, -6.0, 6.0, PANEL_Z0 - 4, PANEL_Z0 + 0.02)             # header clearance in the rim
         p -= eye_box(ex, LIT_H / 2 - GLASS_H - 0.2, LIT_H / 2 + 0.2, -GLASS_W / 2 - 0.2, GLASS_W / 2 + 0.2,
                      PANEL_Z0 - 0.01, PANEL_Z0 + GLASS_T + 0.2)                                       # glass pocket
         p -= rounded_slot(ex, DISP_Y, PANEL_Z0, PANEL_Z1 + 1, LIT_H, GLASS_W, 0.6)                    # tall lit window

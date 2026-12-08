@@ -74,7 +74,9 @@ plastic all round its thread (checked in the CAD); the front panel's go into bos
   goes in and out of the top on 2 x M3 x 10 socket screws into nuts that slide into the hub from the recess. A spigot
   centres the chip under the magnet and the posts keep the old 1.8 mm gap, so the reading doesn't change. The header plugs
   hang down through a window in it.
-- front panel (the front skin, 3.5 mm, carrying the eyes) and black eye mask
+- front panel (the front skin, 3.5 mm, carrying the eyes) and black eye mask. Each OLED drops into a closed rim on the
+  panel's back: 2.4 mm walls, 4.5 mm deep, with a stepped root where they meet the panel. The inner wall (the header
+  side) no longer has a notch; the plugs clear it by about 0.45 mm.
 - power drawer and top drawer
 - two wings (2 x 2 solar arrays)
 - axle, stand
@@ -175,13 +177,13 @@ The 10 plates in `cad/v2/print/pat-pat-v2.3mf`, sliced headless in Bambu Studio:
 | 2 | grey | both side frames | 3.9 h | 125 g |
 | 3 | grey | motor cross (upside down) | 1.0 h | 30 g |
 | 4 | grey | both drawers | 3.4 h | 128 g |
-| 5 | white | front panel, 2 wings, axle (5 mm brim) | 2.7 h | 82 g |
+| 5 | white | front panel, 2 wings, axle (5 mm brim) | 2.8 h | 84 g |
 | 6 | black | eye mask (0.12 mm, ironed), stand, AS5600 carrier | 1.7 h | 50 g |
 | 7 | grey | both side skins | 2.0 h | 76 g |
 | 8 | grey | bottom skin | 1.0 h | 40 g |
 | 9 | grey | top cap (lid down) | 2.9 h | 83 g |
 | 10 | grey | top ring | 0.9 h | 29 g |
-|   |   | **total** | **21.4 h** | **709 g** |
+|   |   | **total** | **21.5 h** | **711 g** |
 
 Changes against stringing, all already set in the file:
 
