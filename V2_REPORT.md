@@ -49,7 +49,7 @@ heights, so the 608s, the GY-271 carrier and the axle magnet all carry over.
 **Frame and skins.** The structure is a frame: the base, two side frames and a top ring, screwed together at the
 corners with M3 into captive nuts. The ring is a 12.5 mm square border with 25 mm corner gussets, screwed to the four
 rails and to both servo bars, so the frame is a closed box with the motor cross off. Each side frame has 4 M3 along its bottom edge (2 at the corners, 2 in the bottom bar) and 4 along its top edge
-(2 at the corners, 2 in the servo bar), so every edge is clamped at its ends and in its middle third. Each side frame is a 10.5 mm deep frame over the whole side, solid except for two
+(2 at the corners, 2 in the servo bar), so every edge is clamped at both ends and twice in between. Each side frame is a 10.5 mm deep frame over the whole side, solid except for two
 windows with 12 mm rounded corners (like a real 1U side frame): 16.5 mm of material along the front and back edges,
 the two drawer grooves and a 26 mm servo bar between the windows, and full-depth material in every corner. The front
 rails stay whole (12.5 mm) and stand 1.5 mm proud of the front panel. Its outer face is one plane, so each frame
