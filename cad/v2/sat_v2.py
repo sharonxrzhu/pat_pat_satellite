@@ -64,6 +64,8 @@ RAIL_LINE = E - 6.0           # a shallow line on each side skin where a 1U rail
 SKIN_SCREWS = [(100.0, 65.0), (140.0, 65.0), (71.5, 40.0), (172.0, 40.0)]   # (y, |z|): rails x2, bottom and top bar
 PANEL_SCREWS = [(100.0, 59.5), (150.0, 59.5)]                               # (y, |x|): front panel into bosses on the front rails
 BOT_HOLE_R = 38.0             # bottom skin clears the bearing cartridge and its gussets
+BASE_SIDE_SCREWS = ((COL_IN + 10.5 / 2), 30.0)  # (|x|, |z|): M3 x 12 up through the base into each side frame's bottom bar
+BASE_SIDE_NUT_Y = 71.0
 BOT_SCREWS = [(50.0, 0.0), (-50.0, 0.0), (12.0, 50.0), (-12.0, -50.0)]     # (x, z): on the base's arms, clear of the wire groove
 
 # drawer grooves on the side walls (each drawer floor is 3 mm thick)
@@ -201,7 +203,7 @@ def rrect_y(hx, hz, r, y0, y1):
 def base():
     """Bottom ring: a 6 mm plate the side walls stand on, with v1's bearing cartridge underneath (two 608s on the fixed axle,
     the GY-271 carrier well above the upper one) and four windows to save weight. Four M3 x 25 countersunk from below go up
-    into the corner rails. Print upside down? No: print it as it sits, the cartridge and gussets hang below the plate, so
+    into the corner rails, and four M3 x 12 into the side frames' bottom bars. Print upside down? No: print it as it sits, the cartridge and gussets hang below the plate, so
     print it FLIPPED (top face on the bed): the cartridge and gussets then stand up, and only the countersinks face up."""
     b = box(-E, E, Y0, BASE_TOP, -E, E)
     for sx, sz in corners():                                          # windows between the arms of the cross and the rim
@@ -224,6 +226,8 @@ def base():
     b -= box(-w, w, floor, BASE_TOP + 1, z0, z1)
     for sx, sz in corners():
         b -= csk((sx * COL_C, Y0, sz * COL_C), (0, 1, 0), 8.0)
+        mx, mz = sx * BASE_SIDE_SCREWS[0], sz * BASE_SIDE_SCREWS[1]            # under the bottom skin, heads 0.7 mm below it
+        b -= csk((mx, Y0 + SKIN_T + 0.7, mz), (0, 1, 0), 8.0) + cyl_y(mx, mz, Y0 + SKIN_T - 0.1, Y0 + SKIN_T + 0.71, M3_CSK)
     b -= bottom_skin_shape(0.0)                                           # rebate for the bottom skin
     for x, z in BOT_SCREWS:
         b -= cyl_y(x, z, Y0, BASE_TOP + 1, M2_PILOT)
@@ -308,6 +312,11 @@ def side_right():
         w -= rod((SERVO_TAB_X - 1, SERVO_Y, z), (FRAME_OUT - 1.0, SERVO_Y, z), M2_PILOT)
     wy, wz, wr = WIRE_HOLE
     w -= rod((COL_IN - 1, wy, wz), (E + 1, wy, wz), wr)
+    # base screws along the bottom bar: M3 x 12 from below, nuts slide in from the outer face (the side skin hides them)
+    for sz in signs():
+        x, z = BASE_SIDE_SCREWS[0], sz * BASE_SIDE_SCREWS[1]
+        w -= cyl_y(x, z, BASE_TOP - 1, 76.0, M3)
+        w -= nut_slot((x, BASE_SIDE_NUT_Y, z), (0, 1, 0), (1, 0, 0), FRAME_OUT - x + 0.5)
     # top ring screws into the servo bar: M3 x 12, nuts slide in from the bar's inner face
     for sz in signs():
         x, z = RING_SIDE_SCREWS[0], sz * RING_SIDE_SCREWS[1]

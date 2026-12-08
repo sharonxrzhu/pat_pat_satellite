@@ -54,7 +54,7 @@ def glb(meshes, path):
 PARTS = {  # slug: (maker, name, colour, piece (id, label, open move) or None, summary, print notes)
     "ece-v2-base": ("base", "v2 base ring", BLACK, None,
                     "150 x 150 x 6 mm bottom ring with v1's bearing cartridge (two 608s, GY-271 carrier well) underneath.",
-                    "Print top face down (cartridge up): no supports. 4 x M3 x 25 countersunk from below into the corner rails."),
+                    "Print top face down (cartridge up): no supports. 4 x M3 x 25 countersunk from below into the corner rails, and 4 x M3 x 12 into the side frames' bottom bars (under the bottom skin)."),
     "ece-v2-side-right": ("side_right", "v2 right side frame", BLACK, None,
                           "Structural side frame: both corner rails and four cross bars (power drawer groove, top drawer groove, "
                           "servo bar) with gussets; drawer grooves (0.5 mm per side), wing servo seat, nut slots for the base, top "
@@ -279,6 +279,9 @@ def assemble(src):
         x, z = sx * V.COL_C, sz * V.COL_C
         I.append(inst(f"bs{n}", "m3-oval-screw-25mm", "Base screw M3 x 25", (x, V.Y0 + 1.7, z), [1, 0, 0, 0]))
         I.append(inst(f"bn{n}", "m3-nut", "Base nut", (x, 84.0 - 1.25, z)))
+        mx, mz = sx * V.BASE_SIDE_SCREWS[0], sz * V.BASE_SIDE_SCREWS[1]
+        I.append(inst(f"bms{n}", "m3-oval-screw-10mm", "Base side screw M3 x 12 (countersunk)", (mx, V.Y0 + V.SKIN_T + 2.4, mz), [1, 0, 0, 0]))
+        I.append(inst(f"bmn{n}", "m3-nut", "Base side nut", (mx, V.BASE_SIDE_NUT_Y - 1.25, mz)))
         I.append(inst(f"ts{n}", "m3-oval-screw-20mm", "Top ring screw M3 x 20 (use socket head)", (x, V.DECK_TOP - 2.5, z)))
         cx, cz = sx * V.CAP_SCREW, sz * V.CAP_SCREW
         I.append(inst(f"cs{n}", "m3-oval-screw-20mm", "Cap screw M3 x 20 (use socket head)", (cx, V.CAP_HEAD_Y, cz), on="cap.cap"))

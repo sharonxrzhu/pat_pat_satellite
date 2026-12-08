@@ -48,7 +48,8 @@ heights, so the 608s, the GY-271 carrier and the axle magnet all carry over.
 
 **Frame and skins.** The structure is a frame: the base, two side frames and a top ring, screwed together at the
 corners with M3 into captive nuts. The ring is a 12.5 mm square border with 25 mm corner gussets, screwed to the four
-rails and to both servo bars, so the frame is a closed box with the motor cross off. Each side frame is a 10.5 mm deep frame over the whole side, solid except for two
+rails and to both servo bars, so the frame is a closed box with the motor cross off. Each side frame has 4 M3 along its bottom edge (2 at the corners, 2 in the bottom bar) and 4 along its top edge
+(2 at the corners, 2 in the servo bar), so every edge is clamped at its ends and in its middle third. Each side frame is a 10.5 mm deep frame over the whole side, solid except for two
 windows with 12 mm rounded corners (like a real 1U side frame): 16.5 mm of material along the front and back edges,
 the two drawer grooves and a 26 mm servo bar between the windows, and full-depth material in every corner. The front
 rails stay whole (12.5 mm) and stand 1.5 mm proud of the front panel. Its outer face is one plane, so each frame
@@ -170,8 +171,8 @@ The 10 plates in `cad/v2/print/pat-pat-v2.3mf`, sliced headless in Bambu Studio:
 
 | Plate | Colour | Parts | Time | PLA |
 |---|---|---|---|---|
-| 1 | grey | base ring | 2.0 h | 66 g |
-| 2 | grey | both side frames | 3.8 h | 124 g |
+| 1 | grey | base ring | 2.0 h | 67 g |
+| 2 | grey | both side frames | 3.9 h | 125 g |
 | 3 | grey | motor cross (upside down) | 1.0 h | 30 g |
 | 4 | grey | both drawers | 3.4 h | 128 g |
 | 5 | white | front panel, 2 wings, axle (5 mm brim) | 2.7 h | 82 g |
@@ -180,7 +181,7 @@ The 10 plates in `cad/v2/print/pat-pat-v2.3mf`, sliced headless in Bambu Studio:
 | 8 | grey | bottom skin | 1.0 h | 40 g |
 | 9 | grey | top cap (lid down) | 2.9 h | 83 g |
 | 10 | grey | top ring | 0.9 h | 29 g |
-|   |   | **total** | **21.3 h** | **708 g** |
+|   |   | **total** | **21.4 h** | **709 g** |
 
 Changes against stringing, all already set in the file:
 
@@ -204,7 +205,8 @@ Print with supports **off**.
 
 | Where | What | Into |
 |---|---|---|
-| Base to frames | 4 x M3 x 25 (up from under the base) | captive nuts in the corner rails, 2 mm past the nut |
+| Base to frames | 4 x M3 x 25 countersunk at the corners (up from under the base) | captive nuts in the corner rails, 2 mm past the nut |
+| Base to bottom bars | 4 x M3 x 12 countersunk, 2 a side at z ±30, under the bottom skin | captive nuts slid into each side frame's bottom bar from its outer face (the side skin hides them) |
 | Top ring to frames | 4 x M3 x 20 **socket head** at the corners (Studio draws countersunk; buy socket head) | captive nuts in the corner rails (they slide in from the rail's inner face, inside the servo bar) |
 | Top ring to servo bars | 4 x M3 x 12 socket head | captive nuts slid into the servo bars from inside |
 | Motor cross to ring | 4 x M3 x 8 socket head, reached through the cap's lid | captive nuts in the ring's corner gussets |
@@ -226,7 +228,7 @@ a pilot wears out, step that screw up to M2.5.
 
 **Shopping list compared with v1**: 3S 1300 pack (and a 3S-capable charger), 1N5817, a 1000 µF 16 V cap, a 22k and a
 100k resistor, a second 0.96 in SSD1306 OLED, 4 more AM-5412 cells (8 on the wings), two 22 Ω resistors, 3 more GY-302 boards (4 on the wings and 1 at the rear), 8 M3 x 20 socket
-heads, 4 M3 x 12 and 4 M3 x 8 socket heads (top ring and cross), 2 M3 x 10 socket heads (encoder carrier), M2 x 5 self-tappers, 20 M2 x 6 and 4 M2 x 8 countersunk
+heads, 4 M3 x 12 and 4 M3 x 8 socket heads (top ring and cross), 4 M3 x 12 countersunk (base to bottom bars), 2 M3 x 10 socket heads (encoder carrier), M2 x 5 self-tappers, 20 M2 x 6 and 4 M2 x 8 countersunk
 self-tappers (skins and front panel).
 
 ## 7. Open issues, ranked
@@ -298,9 +300,10 @@ self-tappers (skins and front panel).
 ## 8. Assembly order
 
 1. Print and test-fit one drawer in one side frame first: it should slide with no force.
-2. Press nuts into the side frames (base, top-ring and drawer nuts) and screw the frames to the base with the bearing
+2. Press nuts into the side frames (base, bottom-bar, top-ring and drawer nuts) and screw the frames to the base (4 x
+   M3 x 25 at the corners, 4 x M3 x 12 into the bottom bars) with the bearing
    stack and GY-271 in place, as in v1. Press the 4 cross nuts into the ring's gussets and screw the ring on (4 x M3 x 20
-   at the corners, 4 x M3 x 12 into the servo bars). The frame is now a closed box.
+   at the corners, 4 x M3 x 12 into the servo bars). The frame is now a closed box. Each side frame is held by 8 M3: 4 to the base and 4 to the ring.
 3. Fit the servos into the servo bars (flush, 2 x M2 x 8 each), the wings onto the horns, the cells into their pockets, the
    wing sensors into their strips, and run the harnesses.
 4. Build the power drawer (pack, buck, fuse, XT60, 100k) and slide it in; one M3 x 10 each side.
