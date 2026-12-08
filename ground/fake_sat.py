@@ -50,12 +50,14 @@ TESTS = [
     ("i2c", "i2c0.23", "PASS", "rear BH1750 (J6) answers at 0x23"),
     ("i2c", "i2c0.3c", "PASS", "OLED (J5) answers at 0x3C"),
     ("i2c", "i2c0.48", "PASS", "ADS1115 (ADDR to GND) answers at 0x48"),
+    ("i2c", "i2c0.40", "PASS", "INA219 battery monitor answers at 0x40"),
     ("i2c", "i2c0.compass", "SKIP", "bottom compass off (BODY_COMPASS 0)"),
     ("imu", "imu.id", "PASS", "WHO_AM_I 0x68, a real MPU-6050"),
     ("imu", "imu.int", "PASS", "INT on GP15 follows the gyro's data-ready"),
     ("imu", "imu.gyro", "PASS", "held still: drift 0.04 deg/s, noise 0.031 deg/s"),
-    ("adc", "adc", "PASS", "ADS1115: wings A1 (right) and A3 (left) (A0 not read, no divider)"),
-    ("adc", "adc.battery", "SKIP", "not read: no divider fitted (VBAT_SENSE 0), watch the DROK display"),
+    ("adc", "adc", "PASS", "ADS1115: wings A1 (right) and A3 (left) (A0 not read)"),
+    ("adc", "adc.battery", "PASS", "7.82 V (2 cells, 3.91 V each), INA219"),
+    ("adc", "adc.current", "PASS", "0.181 A out of the pack, motor off"),
     ("adc", "adc.wing_right", "PASS", "A1 312.00 mV, 2071 uW, range 0.512 V; shine a light on it and run again: should rise"),
     ("adc", "adc.wing_left", "PASS", "A3 298.00 mV, 1889 uW, range 0.512 V; shine a light on it and run again: should rise"),
     ("light", "light.rear", "PASS", "212 lux"),
@@ -167,13 +169,15 @@ class Sat:
                 "lux": [round(r(300 + 200 * math.cos(math.radians(sun - 30)))), round(r(300 + 200 * math.cos(math.radians(sun + 30)))), round(r(80))],
                 "wing_uw": [round(r(400), 1), round(r(380), 1)] if self.solar and "adc" not in self.broken else [0, 0],
                 "wing_mv": [312.0, 298.0] if self.solar and "adc" not in self.broken else [0, 0],
-                "wing_deg": self.wings[:], "wing_state": ["holding", "holding"], "vbat": None,
+                "wing_deg": self.wings[:], "wing_state": ["holding", "holding"],
+                "vbat": None if "ina" in self.broken else round(7.82 + random.gauss(0, 0.01), 2),
+                "ibat": None if "ina" in self.broken else round((0.62 if self.mode != "idle" else 0.18) + random.gauss(0, 0.01), 3),
                 "body": 0.0, "body_cal": 0, "body_g": 0, "body_sat": 0, "calbody": 0,
                 "low_battery": 0, "seen": {**{k: int(k not in self.broken and not (k in ("left", "right") and "i2c1" in self.broken))
                                        for k in ("gyro", "rear", "left", "right", "adc", "oled")}, "body": 0},
                 "loop_us": 410, "late": 0, "mood": self.mood(),
                 "turn": round(self.turn_rate if self.mode == "turn" and time.time() - self.turn_at < 1.5 else 0, 1),
-                "solar": int(self.solar), "compass": 0, "vbat_sense": 0, "tired": round(self.tired),
+                "solar": int(self.solar), "compass": 0, "vbat_sense": 1, "tired": round(self.tired),
                 "is_tired": int(self.tired >= 80), "remote": 0, "face": self.face}
 
     def fault(self):
@@ -205,7 +209,8 @@ class Sat:
                 "drv": {"nft": 0 if "nft" in b else 1, "en": int(self.mode != "idle"), "fault_rpm": 0},
                 "core1": {"ticks": self.ms() * 5, "worst": 260 if "late" in b else 140, "late": 900 if "late" in b else 0},
                 "servo": [1, 1], "wing_clip": [0, 0], "oled": int("oled" not in b), "oled_err": self.ms() // 10 if "oledbus" in b else 0,
-                "adc": int("adc" not in b), "adc_err": self.ms() // 10 if "adc" in b else 0, "adc_kind": "ads1115", "touch": int("touch" in b),
+                "adc": int("adc" not in b), "adc_err": self.ms() // 10 if "adc" in b else 0, "adc_kind": "ads1115",
+                "ina": {"ok": int("ina" not in b), "err": self.ms() // 100 if "ina" in b else 0}, "touch": int("touch" in b),
                 "pats": 3, "wifi": {"mode": "own network", "rssi": 0, "client": 1, "dropped": 4096 if "wifi" in b else 0},
                 "ble": 0, "ota": 0}
 
@@ -269,7 +274,7 @@ class Sat:
             self.screen_ms = 1000 // max(1, min(12, hz)) if len(w) > 1 and w[1] == "on" else 0
         elif c == "fake" and len(w) > 2 and w[1] in ("break", "fix"):
             parts = {"gyro", "frozen", "rear", "left", "right", "enc", "magnet", "nft", "i2c1", "oled", "brownout", "weak", "nomagnet", "oledbus",
-                     "late", "wifi", "touch", "saturate", "slowbus", "adc"}
+                     "late", "wifi", "touch", "saturate", "slowbus", "adc", "ina"}
             if w[2] == "all" and w[1] == "fix":
                 self.broken.clear()
             elif w[2] in parts:

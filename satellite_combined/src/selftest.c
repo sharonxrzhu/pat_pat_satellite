@@ -59,6 +59,9 @@ static void test_i2c(void) {
 #if WING_ADC_ADS1115
                 {ADDR_ADS, "ADS1115 (ADDR to GND)"},
 #endif
+#if VBAT_SENSE && VBAT_INA219
+                {ADDR_INA219, "INA219 battery monitor"},
+#endif
     };
     for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
         char name[24];
@@ -164,17 +167,30 @@ static void test_adc(const selftest_ctx_t *ctx) {
         result("adc", "FAIL", "ADS1115 not answering at 0x%02X: check VDD 3V3, GND, ADDR to GND, SDA/SCL on I2C0", ADDR_ADS);
         return;
     }
-    result("adc", "PASS", VBAT_SENSE ? "ADS1115: battery A0, wings A1 (right) and A3 (left)"
-                                     : "ADS1115: wings A1 (right) and A3 (left) (A0 not read, no divider)");
+    result("adc", "PASS", VBAT_SENSE && !VBAT_INA219 ? "ADS1115: battery A0, wings A1 (right) and A3 (left)"
+                                     : "ADS1115: wings A1 (right) and A3 (left) (A0 not read)");
 #else
     const char *in_right = "GP27", *in_left = "GP28";
-    result("adc", "PASS", VBAT_SENSE ? "Pico ADC: battery GP26, wings GP27 and GP28" : "Pico ADC: wings GP27 and GP28 (GP26 unused, no divider)");
+    result("adc", "PASS", VBAT_SENSE && !VBAT_INA219 ? "Pico ADC: battery GP26, wings GP27 and GP28" : "Pico ADC: wings GP27 and GP28 (GP26 unused)");
 #endif
     float v = sensors.battery_ok ? sensors.vbat : 0.0f;
     if (!VBAT_SENSE) result("adc.battery", "SKIP", "not read: no divider fitted (VBAT_SENSE 0), watch the DROK display"); // [combined]
+#if VBAT_INA219
+    else if (!sensors.battery_ok) result("adc.battery", "FAIL", "INA219 not answering at 0x%02X: check VCC 3V3, GND, SDA/SCL on I2C0", ADDR_INA219);
+    else if (v < VBAT_PRESENT) result("adc.battery", "WARN", "%.2f V: no pack seen. Switch off, or the INA219's VIN+/VIN- not in the + lead", v);
+#else
     else if (v < VBAT_PRESENT) result("adc.battery", "WARN", "%.2f V: no battery, running on USB (or J1 pin 3 open)", v);
+#endif
     else if (v < VBAT_CUTOFF) result("adc.battery", "FAIL", "%.2f V: under the %.1f V cutoff, charge it", v, VBAT_CUTOFF);
-    else result("adc.battery", "PASS", "%.2f V (%d cells, %.2f V each)", v, BATTERY_CELLS, v / BATTERY_CELLS);
+    else result("adc.battery", "PASS", "%.2f V (%d cells, %.2f V each)%s", v, BATTERY_CELLS, v / BATTERY_CELLS,
+                VBAT_INA219 ? ", INA219" : "");
+#if VBAT_INA219
+    // Motor off, servos limp: the satellite should draw roughly 0.1-0.3 A. Negative means VIN+ and VIN- are swapped.
+    if (sensors.battery_ok && v >= VBAT_PRESENT) {
+        if (sensors.ibat < -0.02f) result("adc.current", "WARN", "%.3f A: negative, so VIN+ and VIN- are swapped (pack side goes to VIN+)", sensors.ibat);
+        else result("adc.current", "PASS", "%.3f A out of the pack, motor off", sensors.ibat);
+    }
+#endif
     if (!sensors.solar_on) {
         result("adc.wings", "SKIP", "solar reading off: `solar on`, then test adc");
         return;

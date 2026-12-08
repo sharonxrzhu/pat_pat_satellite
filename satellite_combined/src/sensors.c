@@ -37,6 +37,14 @@
 
 // ADS1115 (WING_ADC_ADS1115 1): one conversion at a time, single-shot, 860 samples/s (1.2 ms each), comparator off.
 // Each control step reads the conversion started on the step before and starts the next one, so the bus never waits.
+// INA219 battery monitor (VBAT_INA219 1). Config: 16 V bus range, shunt range +/-320 mV, 8-sample averages on
+// both (4.3 ms each), continuous. The bus register is in 4 mV steps from bit 3, the shunt register 10 uV a count.
+#define INA_CONFIG_REG 0x00
+#define INA_SHUNT_REG 0x01
+#define INA_BUS_REG 0x02
+#define INA_CONFIG 0x1DDF
+#define INA_OVERFLOW 0x0001
+
 #define ADS_RESULT_REG 0x00
 #define ADS_CONFIG_REG 0x01
 #define ADS_START 0x8000
@@ -423,6 +431,43 @@ bool sensors_read_regs(uint8_t addr, uint8_t reg, uint8_t *buf, int n) {
     return i2c_read_timeout_us(I2C_BUS, addr, buf, n, false, TIMEOUT_US) == n;
 }
 
+// --- Battery: INA219 -----------------------------------------------------------------------------------
+
+#if VBAT_SENSE && VBAT_INA219
+static bool ina_setup(void) {
+    uint8_t b[3] = {INA_CONFIG_REG, INA_CONFIG >> 8, INA_CONFIG & 0xFF};
+    return write_bytes(ADDR_INA219, b, 3);
+}
+
+static void ina_read(void) {
+    int16_t bus, shunt;
+    if (!read16(ADDR_INA219, INA_BUS_REG, &bus) || !read16(ADDR_INA219, INA_SHUNT_REG, &shunt)) {
+        sensors.ina_errors++;
+        // Five misses in a row (half a second) and the reading is gone: main.c then stops the motor rather than
+        // run the pack down unseen. A chip that restarted (supply dip) is set up again.
+        if (sensors.ina_errors % 5 == 0) {
+            sensors.ina_ok = ina_setup();
+            if (!sensors.ina_ok) sensors.battery_ok = false;
+        }
+        return;
+    }
+    sensors.ina_ok = true;
+    sensors.battery_ok = true;
+    sensors.vbat = (float)(((uint16_t)bus) >> 3) * 0.004f;
+    sensors.ibat = (float)shunt * 10e-6f / INA219_SHUNT_OHMS;
+}
+#endif
+
+// Battery every tenth call (10 Hz); called from sensors_read_adc whichever ADC reads the wings
+static void battery_step(bool now) {
+#if VBAT_SENSE && VBAT_INA219
+    static unsigned n;
+    if (now || n++ % 10 == 0) ina_read();
+#else
+    (void)now;
+#endif
+}
+
 static void set_wing(int side, float volts, float range, bool clipped) {
     if (volts < 0.0f) volts = 0.0f; // a few counts below zero in the dark
     float mv = volts * 1000.0f;
@@ -480,7 +525,7 @@ static void ads_failed(int ch) {
 
 static ads_job_t next_job(void) {
     unsigned k = slot++ % 10;
-    if (VBAT_SENSE && k == 9) return (ads_job_t){ADS_BATTERY_CH, ADS_BATTERY_PGA};
+    if (VBAT_SENSE && !VBAT_INA219 && k == 9) return (ads_job_t){ADS_BATTERY_CH, ADS_BATTERY_PGA};
     if (!sensors.solar_on) return (ads_job_t){-1, 0}; // nothing to read this slot
     int side = (int)(k & 1u);
     return (ads_job_t){side ? ADS_WING_LEFT_CH : ADS_WING_RIGHT_CH, wing_pga[side]};
@@ -506,6 +551,7 @@ static void store(ads_job_t job, int16_t raw) {
 
 // Every control step: collect the conversion started last step, start the next. About 200 us of bus time.
 void sensors_read_adc(void) {
+    battery_step(false);
     if (pending.ch >= 0) {
         int16_t raw;
         if (read16(ADDR_ADS, ADS_RESULT_REG, &raw)) {
@@ -536,6 +582,7 @@ void sensors_read_adc_all(void) {
         sleep_ms(2);
     }
     sensors_read_adc(); // collect the last one
+    battery_step(true);
 }
 
 static void adc_setup(void) {
@@ -563,11 +610,12 @@ static void store_wing(int side, float counts) {
 
 // Every control step: both wings, and the battery every tenth step. About 150 us.
 void sensors_read_adc(void) {
+    battery_step(false);
     if (sensors.solar_on) {
         store_wing(0, adc_mean(ADC_WING_RIGHT_INPUT, ADC_WING_SAMPLES));
         store_wing(1, adc_mean(ADC_WING_LEFT_INPUT, ADC_WING_SAMPLES));
     }
-#if VBAT_SENSE // no divider fitted: GP26 is left alone and battery_ok stays false, so nothing reads a floating pin
+#if VBAT_SENSE && !VBAT_INA219 // no divider fitted: GP26 is left alone and battery_ok stays false, so nothing reads a floating pin
     if (slot++ % 10 == 0) {
         float volts = adc_mean(ADC_BATTERY_INPUT, ADC_BATTERY_SAMPLES) * ADC_FULL_SCALE_V / ADC_COUNTS;
         sensors.vbat = volts * VBAT_DIVIDER;
@@ -588,11 +636,12 @@ void sensors_solar(bool on) {
 void sensors_read_adc_all(void) {
     slot = 0; // so this call reads the battery too
     sensors_read_adc();
+    battery_step(true);
 }
 
 static void adc_setup(void) {
     adc_init();
-#if VBAT_SENSE
+#if VBAT_SENSE && !VBAT_INA219
     adc_gpio_init(PIN_ADC_BATTERY); // analog: no digital input, no pulls
 #endif
     sensors_solar(SOLAR_SENSE);
@@ -654,5 +703,12 @@ void sensors_init(void) {
     }
 
     adc_setup();
+#if VBAT_SENSE && VBAT_INA219
+    sensors.ina_ok = ina_setup();
+    if (sensors.ina_ok) {
+        sleep_ms(10); // first averaged reading
+        ina_read();
+    }
+#endif
     sensors.oled_ok = oled_init();
 }

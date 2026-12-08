@@ -33,6 +33,13 @@ code review. Not run on hardware yet.
   settles (sealed bearings, sun behind: 25 s). Set `MOTOR_SUPPLY_V 0` if the SimpleFOC goes back straight onto
   the pack. The step-up keeps running down to 2.6 V in, so nothing stops it from running the pack flat: watch the
   pack voltage, or fit the 100k divider resistor and set `VBAT_SENSE 1` (the ADS1115 reads it on A0).
+- **INA219 battery monitor (2026-12-08):** `VBAT_SENSE 1`, `VBAT_INA219 1`. An INA219 (0x40 on I2C0) sits in the
+  pack's + lead after the fuse and switch, before the split to the step-up and the buck. It reads the pack voltage
+  and the whole satellite's current at 10 Hz (`status`, telemetry `vbat`/`ibat`, HEALTH `ina`). With a reading the
+  low-battery cutoff (6.6 V on 2S) stops the motor, the motor refuses to start on USB alone, and losing the reading
+  while running stops it too: this is what keeps the step-up from running the pack flat. `INA219_SHUNT_OHMS` assumes
+  the usual 0.1 ohm shunt (±3.2 A). `test adc` checks the voltage and that the current isn't backwards.
+  `VBAT_INA219 0` reads the 100k/22k divider on ADS1115 A0 instead.
 - **Bottom compass (GY-271) off:** `BODY_COMPASS 0`. The firmware never talks to it. Set 1 to bring it back.
 
 - **X15 remote off for now:** `REMOTE_ENABLE 0`. Nothing listens on UDP 5000. The body is turned from the

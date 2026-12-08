@@ -153,7 +153,15 @@ static void print_status(void) {
            sensors.i2c0_clear ? "" : " (was stuck low at start)", (unsigned long)motor.i2c1_baud,
            motor.i2c1_clear ? "" : " (was stuck low at start)", reset_reason);
 #if VBAT_SENSE
+#if VBAT_INA219
+    if (sensors.battery_ok)
+        printf("battery %.2f V, %.2f A out (INA219 0x%02X, %lu reads failed)\n", battery_volts(), sensors.ibat, ADDR_INA219,
+               (unsigned long)sensors.ina_errors);
+    else
+        printf("battery not read: INA219 (0x%02X) not answering, %lu reads failed\n", ADDR_INA219, (unsigned long)sensors.ina_errors);
+#else
     printf("battery %.2f V\n", battery_volts());
+#endif
 #else
     printf("battery not read (no divider, VBAT_SENSE 0), tiredness %.0f%%%s\n", tiredness, tired ? ", tired" : ""); // [combined]
 #endif
@@ -399,6 +407,7 @@ static void read_serial(void) {
     }
 }
 
+#if !VBAT_SENSE
 // [combined] With no divider, tiredness stands in for the low battery: pats and the
 // wheel running make the satellite tired, and resting brings it back.
 static void tiredness_step(void) {
@@ -421,6 +430,7 @@ static void tiredness_step(void) {
     if (!tired && tiredness >= TIRED_ON) { tired = true; printf("tired (%.0f%%): needs a rest\n", tiredness); }
     if (tired && tiredness <= TIRED_OFF) { tired = false; printf("rested\n"); }
 }
+#endif
 
 static void check_battery(void) {
 #if !VBAT_SENSE
@@ -710,10 +720,12 @@ static void log_line(uint32_t ms) {
 static void tele_line(uint32_t ms) {
     char vbat_json[12] = "null"; // no divider (VBAT_SENSE 0): not read, so not a number
     if (VBAT_SENSE) snprintf(vbat_json, sizeof vbat_json, "%.2f", battery_volts());
+    char ibat_json[12] = "null"; // only the INA219 measures current
+    if (VBAT_SENSE && VBAT_INA219 && sensors.battery_ok) snprintf(ibat_json, sizeof ibat_json, "%.3f", sensors.ibat);
     printf("TEL {\"t\":%lu,\"mode\":\"%s\",\"point\":\"%s\",\"motor\":\"%s\",\"fault\":\"%s\","
            "\"sun\":%.2f,\"gyro\":%.4f,\"wheel\":%.0f,\"cmd\":%.0f,\"volts\":%.2f,"
            "\"lux\":[%.0f,%.0f,%.0f],\"wing_uw\":[%.1f,%.1f],\"wing_mv\":[%.2f,%.2f],\"wing_deg\":[%.1f,%.1f],"
-           "\"wing_state\":[\"%s\",\"%s\"],\"vbat\":%s,\"body\":%.1f,\"body_cal\":%d,\"body_g\":%.2f,"
+           "\"wing_state\":[\"%s\",\"%s\"],\"vbat\":%s,\"ibat\":%s,\"body\":%.1f,\"body_cal\":%d,\"body_g\":%.2f,"
            "\"body_sat\":%d,\"calbody\":%d,\"low_battery\":%d,"
            "\"seen\":{\"gyro\":%d,\"rear\":%d,\"left\":%d,\"right\":%d,\"adc\":%d,\"oled\":%d,\"body\":%d},"
            "\"loop_us\":%lu,\"late\":%lu,\"mood\":\"%s\","
@@ -724,7 +736,7 @@ static void tele_line(uint32_t ms) {
            motor.speed * WHEEL_SIGN * RAD_TO_RPM, motor.target * WHEEL_SIGN * RAD_TO_RPM, motor.volts, motor.lux_left, motor.lux_right,
            sensors.lux_rear, sensors.wing_right_uw, sensors.wing_left_uw, sensors.wing_right_mv, sensors.wing_left_mv,
            wing_right.angle_deg, wing_left.angle_deg, servos_live[0] ? wing_names[wing_right.state] : "limp",
-           servos_live[1] ? wing_names[wing_left.state] : "limp", vbat_json, sensors.body_angle * RAD_TO_DEG,
+           servos_live[1] ? wing_names[wing_left.state] : "limp", vbat_json, ibat_json, sensors.body_angle * RAD_TO_DEG,
            sensors.body_cal, sensors.body_gauss, sensors.body_saturated, sensors_body_cal_running(), low_battery, sensors.gyro_ok, sensors.rear_ok, motor.left_ok, motor.right_ok, sensors.adc_ok,
            sensors.oled_ok, sensors.body_ok, (unsigned long)motor.worst_tick_us, (unsigned long)motor.overruns,
            eyes_mood_names[current_mood], remote_rate * RAD_TO_DEG, sensors.solar_on, BODY_COMPASS, VBAT_SENSE,
@@ -752,7 +764,7 @@ static void health_line(uint32_t ms) {
            "\"rear\":{\"ok\":%d,\"raw\":%u,\"err\":%lu},\"front_err\":[%lu,%lu],"
            "\"enc\":{\"jit\":%d,\"raw\":%u,\"err\":%lu,\"status\":%u,\"agc\":%u,\"mag\":%u,\"pp\":%d,\"pp_want\":%d},"
            "\"drv\":{\"nft\":%d,\"en\":%d,\"fault_rpm\":%.0f},\"core1\":{\"ticks\":%lu,\"worst\":%lu,\"late\":%lu},"
-           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oled_err\":%lu,\"adc\":%d,\"adc_err\":%lu,\"adc_kind\":\"%s\",\"touch\":%d,\"pats\":%lu,"
+           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oled_err\":%lu,\"adc\":%d,\"adc_err\":%lu,\"adc_kind\":\"%s\",\"ina\":{\"ok\":%d,\"err\":%lu},\"touch\":%d,\"pats\":%lu,"
            "\"wifi\":{\"mode\":\"%s\",\"rssi\":%d,\"client\":%d,\"dropped\":%lu},\"ble\":%d,\"ota\":%d}\n",
            (unsigned long)(ms / 1000), reset_reason, (unsigned long)i2c0_baud, (unsigned long)motor.i2c1_baud,
            sensors.i2c0_clear, motor.i2c1_clear, sensors.gyro_ok, sensors.gyro_raw, (unsigned long)sensors.gyro_same,
@@ -763,7 +775,8 @@ static void health_line(uint32_t ms) {
            motor.fault_speed * WHEEL_SIGN * RAD_TO_RPM, (unsigned long)motor.ticks, (unsigned long)motor.worst_tick_us,
            (unsigned long)motor.overruns, servos_live[0], servos_live[1], sensors.wing_right_clipped,
            sensors.wing_left_clipped, sensors.oled_ok, (unsigned long)sensors.oled_errors, sensors.adc_ok,
-           (unsigned long)sensors.adc_errors, WING_ADC_ADS1115 ? "ads1115" : "pico", gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
+           (unsigned long)sensors.adc_errors, WING_ADC_ADS1115 ? "ads1115" : "pico",
+           VBAT_SENSE && VBAT_INA219 ? sensors.ina_ok : -1, (unsigned long)sensors.ina_errors, gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
            link_rssi(), link_client(), link_dropped(), ble_connected(), ota_busy());
 }
 

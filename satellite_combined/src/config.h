@@ -57,6 +57,7 @@
 #define ADDR_BH_REAR 0x23
 #define ADDR_OLED 0x3C
 #define ADDR_ADS 0x48         // ADS1115, ADDR pin to GND
+#define ADDR_INA219 0x40      // battery monitor, A0 and A1 open
 #define ADDR_AS5600 0x36      // wheel encoder, on I2C1
 // Bottom compass, a GY-271 on I2C0 in place of the lost bottom AS5600 (2026-12-07). GY-271 boards carry one of
 // three chips; the firmware uses whichever answers.
@@ -115,10 +116,14 @@
 #define VBAT_DIVIDER (122.0f / 22.0f) // 100k over 22k
 #define VBAT_CUTOFF (3.3f * BATTERY_CELLS)
 #define VBAT_PRESENT 5.0f  // under this there is no battery, only USB
-// [combined] No 100k/22k divider fitted for now (GP26 left open). With 0 the
-// firmware does not read the battery: the motor runs without a battery reading, and
-// the tired face comes from use instead. Set to 1 when the divider goes back on.
-#define VBAT_SENSE 0
+// Battery reading (2026-12-08): an INA219 sits in the pack's + lead after the fuse and switch, before the split to
+// the step-up and the buck, so it sees the pack's voltage and everything the satellite draws. VBAT_SENSE 1 turns on
+// the low-battery cutoff, the refusal to run the motor on USB alone and the battery face.
+// VBAT_SENSE 0: not read at all (the tired face comes from use instead), as before the INA219.
+#define VBAT_SENSE 1
+// 1: the INA219 (ADDR_INA219, I2C0) reads it. 0: the 100k/22k divider on ADS1115 A0 (or GP26 on the Pico ADC).
+#define VBAT_INA219 1
+#define INA219_SHUNT_OHMS 0.1f // ASSUMED: the usual breakout's R100 shunt. Read yours; +/-3.2 A full scale with it
 // [combined] Tiredness while VBAT_SENSE is 0: 0 fresh .. 100 worn out
 #define TIRED_PER_PAT 5.0f    // each pat: tired after about 16 pats
 #define TIRED_PER_RUN_S 1.0f  // per second the wheel runs: tired after about 80 s of turning

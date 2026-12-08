@@ -583,7 +583,7 @@ function tele(t) {
   const usb = !unread && t.vbat < 5;
   $('cBatt').textContent = unread || usb ? '–' : f(t.vbat, 2);
   $('cBattNote').textContent = unread ? `Not measured (no divider): read the DROK display. Tired ${f(t.tired)}%`
-    : usb ? 'No battery: running on USB' : t.low_battery ? 'Low: charge it' : 'Fine';
+    : usb ? 'No battery: running on USB' : (t.low_battery ? 'Low: charge it' : 'Fine') + (t.ibat != null ? ` · ${f(t.ibat, 2)} A out` : '');
   $('cWingNote').textContent = t.solar === 0 ? 'Solar reading switched off' : 'Right · left';
   $('solarBtn').textContent = t.solar ? 'Stop reading the solar panels' : 'Read the solar panels';
   $('solarNote').textContent = t.solar ? 'Reading ADS1115 A1 (right) and A3 (left)' : 'Off: press to read them';
@@ -979,13 +979,20 @@ function judgeAll() {
     if (Math.abs(t.wheel) > 1900) r.issues.push({lvl: 'warn', what: `Wheel at ${f(t.wheel)} rpm: at its limit, it can't store more turn.`, fix: 'Stop and let it unload, or the body will stop following.'});
   });
 
-  part('battery', 'Battery (2S LiPo)', 'Not measured: no divider fitted (VBAT_SENSE 0) · DROK display on the pack', [/^adc\.battery$/],
-    ['Not measured in this build: the page infers trouble from other parts', 'Driver under-voltage lockout (nFT low) hints a low pack', 'Brown-out restart hints a sagging supply', 'Rotor did not move hints the pack is off'], r => {
+  part('battery', 'Battery (2S LiPo)', 'INA219 0x40 in the pack + lead · cutoff 6.6 V · 8.4 V full', [/^adc\.battery$/, /^adc\.current$/, /^i2c0\.40$/],
+    ['INA219 not answering (battery unseen: the motor stops)', 'Under the cutoff', 'Current backwards (VIN+ and VIN- swapped)', 'High draw with the motor off', 'Driver under-voltage lockout (nFT low) hints a low pack', 'Brown-out restart hints a sagging supply', 'Rotor did not move hints the pack is off'], r => {
     if (!need(r)) return;
     if (t.vbat_sense) {
-      r.rows.push(['Voltage', f(t.vbat, 2) + ' V']);
-      if (t.vbat < 5) r.issues.push({lvl: 'warn', what: 'No battery: running on USB.', fix: 'The wheel and servos need the pack.'});
-      else if (t.low_battery) r.issues.push({lvl: 'bad', what: 'Below the cutoff.', fix: 'Charge it.'});
+      const ina = hFresh && h.ina && h.ina.ok !== -1 ? h.ina : null;
+      if (ina && !ina.ok) { r.issues.push({lvl: 'bad', what: 'The INA219 is not answering: the battery can\'t be seen, so the motor won\'t run.', fix: 'Check its VCC (3V3), GND and SDA/SCL on the I2C0 rails.'}); return; }
+      r.rows.push(['Voltage', t.vbat == null ? '–' : f(t.vbat, 2) + ' V' + (t.vbat >= 5 ? ` (${f(t.vbat / 2, 2)} V a cell)` : '')]);
+      if (t.ibat != null) r.rows.push(['Current', f(t.ibat, 2) + ' A out' + (t.vbat >= 5 ? ` · ${f(t.vbat * t.ibat, 1)} W` : '')]);
+      if (ina && ina.err) r.rows.push(['Failed reads', ina.err]);
+      if (t.vbat == null || t.vbat < 5) r.issues.push({lvl: 'warn', what: 'No pack seen: switched off, or running on USB.', fix: 'The wheel and servos need the pack.'});
+      else if (t.low_battery) r.issues.push({lvl: 'bad', what: 'Below the cutoff: the motor was stopped.', fix: 'Charge it.'});
+      else if (t.vbat < 7.0) r.issues.push({lvl: 'warn', what: 'Getting low.', fix: 'Charge it soon: the motor stops at 6.6 V.'});
+      if (t.ibat != null && t.ibat < -0.02) r.issues.push({lvl: 'warn', what: 'Current reads backwards.', fix: 'VIN+ and VIN- are swapped: the pack side goes to VIN+.'});
+      if (t.ibat != null && t.motor === 'off' && t.ibat > 1.0) r.issues.push({lvl: 'warn', what: `${f(t.ibat, 2)} A with the motor off.`, fix: 'Servos stalled on an end stop, or a short somewhere.'});
       return;
     }
     r.lvl = 'off'; r.say = 'Not measured';

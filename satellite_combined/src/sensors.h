@@ -27,6 +27,9 @@ typedef struct {
     float gyro_bias; // rad/s
     float lux_rear;
     float vbat;
+    float ibat;            // amps out of the pack (INA219), + = discharging
+    bool ina_ok;           // INA219 answered its last read
+    uint32_t ina_errors;   // failed INA219 reads
     // Solar wings, from the ADS1115 (or the Pico ADC with WING_ADC_ADS1115 0): volts across each 47 ohm load, the
     // power that makes, and the full scale of the range each was read on
     bool solar_on; // wing voltages being read (SOLAR_SENSE, `solar on|off`); off: both 0
