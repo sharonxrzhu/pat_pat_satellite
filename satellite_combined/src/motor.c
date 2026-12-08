@@ -396,7 +396,12 @@ static void tick(void) {
     if (!gpio_get(PIN_NFT) && motor.state != MOTOR_OFF && motor.state != MOTOR_FAULT) fail(FAULT_DRIVER);
 
     motor_state_t s = motor.state;
-    if (s == MOTOR_FAULT || !motor.want_run) {
+    if (motor.hold && s != MOTOR_FAULT && !motor.want_run) {
+        // `test phases`: core 0 steps the field round by hand and watches where the rotor settles
+        driver_enable(true);
+        drive(motor.hold_volts, motor.hold_angle);
+        m.aligned = false; // the rotor was dragged around: align again before running
+    } else if (s == MOTOR_FAULT || !motor.want_run) {
         driver_enable(false);
         if (s != MOTOR_FAULT) motor.state = MOTOR_OFF;
         m.pi.integral = 0.0f;
