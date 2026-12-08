@@ -5,10 +5,11 @@
 #pragma once
 
 // --- Pico 2 W pins, matching the top-drawer perfboard (ece-satellite/boards/top-drawer) ----------
-// I2C0 (core 0): MPU-6050, rear BH1750, OLED, bottom compass (GY-271: body angle on the stand)
+// I2C0 (core 0): MPU-6050, ADS1115, rear BH1750, OLED, bottom compass (GY-271: body angle on the stand)
 #define PIN_SDA0 0
 #define PIN_SCL0 1
-// Pico ADC: battery divider, and each wing's load through its 10k guard
+// Pico ADC: battery divider, and each wing's load through its 10k guard. Only used with WING_ADC_ADS1115 0;
+// with the ADS1115 these pins are left alone and the same nets go to its A0/A1/A3 instead.
 #define PIN_ADC_BATTERY 26
 #define PIN_ADC_WING_RIGHT 27
 #define PIN_ADC_WING_LEFT 28
@@ -55,6 +56,7 @@
 #define ADDR_MPU 0x68
 #define ADDR_BH_REAR 0x23
 #define ADDR_OLED 0x3C
+#define ADDR_ADS 0x48         // ADS1115, ADDR pin to GND
 #define ADDR_AS5600 0x36      // wheel encoder, on I2C1
 // Bottom compass, a GY-271 on I2C0 in place of the lost bottom AS5600 (2026-12-07). GY-271 boards carry one of
 // three chips; the firmware uses whichever answers.
@@ -144,12 +146,15 @@
 
 // --- Solar wings ------------------------------------------------------------------------------------
 // Each wing's two cells are in series (inner + to outer -) across a 47 ohm load, so the dimmer cell sets the current
-// (about 2 V at most in full sun, under the Pico ADC's 3.3 V full scale). The Pico reads the load's voltage through a 10k guard:
-// right wing on GP27, left wing on GP28 (GP26 is the battery). Power is V squared over the load.
-// SOLAR_SENSE 0: the wing voltages are not read (GP27/GP28 left alone, both read as 0), the wings do not track,
-// and `point` leaves them where they are. `solar on` turns the reading on until the next reset; set this to 1 to
-// have it on from power-up. `wing r|l <deg>` works either way.
-#define SOLAR_SENSE 0
+// (about 2 V at most in full sun). The load's voltage is read through a 10k guard.
+// WING_ADC_ADS1115 1 (2026-12-08, ADS1115 back in): the ADS1115 on I2C0 reads them, right wing on A1, left wing on A3
+// (A0 is the battery divider), 16 bits with its own range picked per wing, down to 0.256 V full scale for dim light.
+// WING_ADC_ADS1115 0: the Pico ADC reads them instead, right wing GP27, left wing GP28 (GP26 the battery), 12 bits
+// over 3.3 V. Power is V squared over the load.
+// SOLAR_SENSE 0: the wing voltages are not read (both read as 0), the wings do not track, and `point` leaves them
+// where they are. `solar on|off` changes it until the next reset. `wing r|l <deg>` works either way.
+#define WING_ADC_ADS1115 1
+#define SOLAR_SENSE 1
 #define WING_LOAD_OHMS 47.0f
 #define SERVO_HZ 50
 #define SERVO_CENTER_US 1500.0f   // ASSUMED: wing flat, as in the CAD. Check with `wing r 0`

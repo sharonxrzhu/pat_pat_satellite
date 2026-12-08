@@ -18,10 +18,13 @@ code review. Not run on hardware yet.
 
 **Hardware choices for the final build** (`src/config.h`):
 
-- **No ADS1115.** The battery divider and both solar wings go straight to the Pico ADC: GP26 battery, GP27 right
-  wing, GP28 left wing (each across its 47 Ω load, through a 10k guard).
-- **Solar reading off for now:** `SOLAR_SENSE 0`. The wings read 0, `point` leaves them where they are, and
-  `wings on` refuses. Type `solar on` to read them until the next reset, or set `SOLAR_SENSE 1`.
+- **ADS1115 back in (2026-12-08):** `WING_ADC_ADS1115 1`. The ADS1115 (0x48, ADDR to GND) on I2C0 reads the
+  wings: A1 right, A3 left, each across its 47 Ω load through a 10k guard, 16 bits with the range picked per wing
+  (0.256 V full scale in dim light up to 4.096 V). A0 is wired to the battery divider row but is only read with
+  `VBAT_SENSE 1`. Set `WING_ADC_ADS1115 0` to go back to the Pico ADC (GP27 right, GP28 left).
+- **Solar reading on:** `SOLAR_SENSE 1`. `status`, telemetry and the Health page show each wing's mV and µW;
+  `wings on` (or `point`) tracks. `solar off` stops it until the next reset. Self-test `test adc` checks the
+  ADS1115 answers and reads both wings; `test i2c` looks for it at 0x48.
 - **Bottom compass (GY-271) off:** `BODY_COMPASS 0`. The firmware never talks to it. Set 1 to bring it back.
 
 - **X15 remote off for now:** `REMOTE_ENABLE 0`. Nothing listens on UDP 5000. The body is turned from the

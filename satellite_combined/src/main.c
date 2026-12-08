@@ -9,6 +9,12 @@
 #include <string.h>
 
 #include "config.h"
+
+#if WING_ADC_ADS1115
+#define WING_INPUTS "ADS1115 A1 right, A3 left"
+#else
+#define WING_INPUTS "GP27 right, GP28 left"
+#endif
 #include "eyes.h"
 #include "foc_math.h"
 #include "hardware/gpio.h"
@@ -162,7 +168,11 @@ static void print_status(void) {
                sensors.body_chip, sensors.body_addr, sensors.body_gauss,
                sensors.body_saturated ? ", MAXED OUT (magnet too close)" : "",
                sensors_body_cal_running() ? ", calibrating: keep turning" : "");
-    if (!sensors.solar_on) printf("solar reading off (SOLAR_SENSE 0): `solar on` to read GP27/GP28\n");
+#if WING_ADC_ADS1115
+    printf("ADS1115 (0x%02X): %s, %lu reads failed\n", ADDR_ADS, sensors.adc_ok ? "answered" : "NOT ANSWERING",
+           (unsigned long)sensors.adc_errors);
+#endif
+    if (!sensors.solar_on) printf("solar reading off: `solar on` to read the wings (" WING_INPUTS ")\n");
     printf("wing right %.2f mV (%.0f uW) at %.0f deg, %s, range %.3f V%s\n", sensors.wing_right_mv,
            sensors.wing_right_uw, wing_right.angle_deg, servos_live[0] ? wing_names[wing_right.state] : "limp",
            sensors.wing_right_range, sensors.wing_right_clipped ? ", CLIPPED" : "");
@@ -261,7 +271,7 @@ static void run_command(char *line) {
             wing_stop(&wing_left);
         }
         sensors_solar(on);
-        printf("solar reading %s (GP27 right, GP28 left)%s\n", on ? "on" : "off", on ? ": `wings on` to track" : "");
+        printf("solar reading %s (" WING_INPUTS ")%s\n", on ? "on" : "off", on ? ": `wings on` to track" : "");
     } else if (!strcmp(word, "wings") && arg && !strcmp(arg, "off")) {
         wing_stop(&wing_right);
         wing_stop(&wing_left);
@@ -742,7 +752,7 @@ static void health_line(uint32_t ms) {
            "\"rear\":{\"ok\":%d,\"raw\":%u,\"err\":%lu},\"front_err\":[%lu,%lu],"
            "\"enc\":{\"jit\":%d,\"raw\":%u,\"err\":%lu,\"status\":%u,\"agc\":%u,\"mag\":%u,\"pp\":%d,\"pp_want\":%d},"
            "\"drv\":{\"nft\":%d,\"en\":%d,\"fault_rpm\":%.0f},\"core1\":{\"ticks\":%lu,\"worst\":%lu,\"late\":%lu},"
-           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oled_err\":%lu,\"touch\":%d,\"pats\":%lu,"
+           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oled_err\":%lu,\"adc\":%d,\"adc_err\":%lu,\"adc_kind\":\"%s\",\"touch\":%d,\"pats\":%lu,"
            "\"wifi\":{\"mode\":\"%s\",\"rssi\":%d,\"client\":%d,\"dropped\":%lu},\"ble\":%d,\"ota\":%d}\n",
            (unsigned long)(ms / 1000), reset_reason, (unsigned long)i2c0_baud, (unsigned long)motor.i2c1_baud,
            sensors.i2c0_clear, motor.i2c1_clear, sensors.gyro_ok, sensors.gyro_raw, (unsigned long)sensors.gyro_same,
@@ -752,7 +762,8 @@ static void health_line(uint32_t ms) {
            motor.pole_pairs_seen, POLE_PAIRS, gpio_get(PIN_NFT), gpio_get_out_level(PIN_EN),
            motor.fault_speed * WHEEL_SIGN * RAD_TO_RPM, (unsigned long)motor.ticks, (unsigned long)motor.worst_tick_us,
            (unsigned long)motor.overruns, servos_live[0], servos_live[1], sensors.wing_right_clipped,
-           sensors.wing_left_clipped, sensors.oled_ok, (unsigned long)sensors.oled_errors, gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
+           sensors.wing_left_clipped, sensors.oled_ok, (unsigned long)sensors.oled_errors, sensors.adc_ok,
+           (unsigned long)sensors.adc_errors, WING_ADC_ADS1115 ? "ads1115" : "pico", gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
            link_rssi(), link_client(), link_dropped(), ble_connected(), ota_busy());
 }
 

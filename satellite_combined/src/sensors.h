@@ -12,6 +12,7 @@ typedef struct {
     uint16_t rear_raw;     // last rear BH1750 count; 65535 means saturated
     uint32_t rear_errors;  // failed reads since power-on
     uint32_t oled_errors;  // OLED writes that failed or were cut off
+    uint32_t adc_errors;   // ADS1115 reads or starts that failed (always 0 on the Pico ADC)
     bool i2c0_clear; // SDA and SCL both high at start-up (false: a chip or a short holds the bus)
     // Bottom compass (GY-271): the body's angle against the magnet on the stand's fixed axle, 0..2 pi, once
     // calibrated (`calbody`). Zero is where the body was when calibration started, or where `calbody zero` was.
@@ -26,7 +27,8 @@ typedef struct {
     float gyro_bias; // rad/s
     float lux_rear;
     float vbat;
-    // Solar wings, from the Pico ADC: volts across each 47 ohm load, the power that makes, and the ADC's full scale
+    // Solar wings, from the ADS1115 (or the Pico ADC with WING_ADC_ADS1115 0): volts across each 47 ohm load, the
+    // power that makes, and the full scale of the range each was read on
     bool solar_on; // wing voltages being read (SOLAR_SENSE, `solar on|off`); off: both 0
     float wing_right_mv, wing_left_mv;
     float wing_right_uw, wing_left_uw;
@@ -56,8 +58,8 @@ bool i2c_bus_clear(unsigned sda, unsigned scl); // free a bus a chip is holding 
 extern uint32_t i2c0_baud;                      // I2C0 speed the SDK set
 bool sensors_read_regs(uint8_t addr, uint8_t reg, uint8_t *buf, int n);
 bool sensors_write_reg(uint8_t addr, uint8_t reg, uint8_t value);
-void sensors_read_adc(void);       // every control step: both wings, and the battery every tenth call (Pico ADC)
-void sensors_read_adc_all(void);   // all three channels now, waiting for each. At start-up
+void sensors_read_adc(void);       // every control step: one wing (ADS1115, alternating) or both (Pico ADC); battery every tenth
+void sensors_read_adc_all(void);   // every channel now, waiting for each (about 60 ms on the ADS1115). At start-up
 void sensors_solar(bool on);       // start or stop reading the wings (GP27/GP28)
 
 // Sends one 128-byte strip of the frame, about 3.5 ms. The bus stays free between strips, so the gyro

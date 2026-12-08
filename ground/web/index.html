@@ -318,7 +318,7 @@
         </div>
         <div class="row">
           <button class="btn" id="solarBtn" onclick="cmd(lastTele && lastTele.solar ? 'solar off' : 'solar on')">Read the solar panels</button>
-          <span class="caption" id="solarNote" style="margin:0">Off in this build (SOLAR_SENSE 0)</span>
+          <span class="caption" id="solarNote" style="margin:0">ADS1115 A1 (right) and A3 (left)</span>
         </div>
         <div class="slider">Right wing <input id="wr" type="range" min="-85" max="85" value="0"
           oninput="wrv.textContent=this.value + '°'"><span id="wrv">0°</span>
@@ -586,7 +586,7 @@ function tele(t) {
     : usb ? 'No battery: running on USB' : t.low_battery ? 'Low: charge it' : 'Fine';
   $('cWingNote').textContent = t.solar === 0 ? 'Solar reading switched off' : 'Right · left';
   $('solarBtn').textContent = t.solar ? 'Stop reading the solar panels' : 'Read the solar panels';
-  $('solarNote').textContent = t.solar ? 'Reading GP27 (right) and GP28 (left)' : 'Off (SOLAR_SENSE 0 in this build)';
+  $('solarNote').textContent = t.solar ? 'Reading ADS1115 A1 (right) and A3 (left)' : 'Off: press to read them';
   if (t.face && document.activeElement !== $('face')) $('face').value = t.face;
   $('cGyro').textContent = f(t.gyro * 57.2958, 2);
   $('cLux').textContent = t.lux.map(v => f(v)).join(' · ');
@@ -604,7 +604,7 @@ function tele(t) {
 
   const names = [['gyro', 'Gyro'], ['left', 'Front left light'], ['right', 'Front right light'],
                  ['rear', 'Rear light'], ['oled', 'Screen']];
-  if (t.solar) names.push(['adc', 'Solar ADC']);
+  names.push(['adc', 'ADS1115 (solar)']);
   if (t.compass) names.push(['body', 'Bottom compass']);
   const wheelOk = !(t.fault === 'no encoder' || t.fault === 'no magnet');
   const item = (ok, n) => `<li><span><span class="dot ${ok ? 'on' : 'off'}"></span>${n}</span><span class="k">${ok ? 'Yes' : 'No'}</span></li>`;
@@ -996,13 +996,21 @@ function judgeAll() {
     if (t.fault === 'rotor did not move') r.issues.push({lvl: 'warn', what: 'Line-up could not move the rotor: is the pack plugged in?', fix: 'This build can\'t tell a missing pack from a broken motor.'});
   });
 
-  part('solar', 'Solar panels (wings)', 'GP27 right · GP28 left · into 47 Ω · Pico ADC 3.3 V', [/^adc$/, /^adc\.wing/],
-    ['Switched off in this build (SOLAR_SENSE 0)', 'At the ADC\'s 3.3 V top (clipped)', 'No voltage in bright light (panel or load unplugged)', 'One panel far below the other'], r => {
+  part('solar', 'Solar panels (wings)', 'ADS1115 0x48 on I2C0 · A1 right · A3 left · into 47 Ω · auto range 0.256–4.096 V', [/^adc$/, /^adc\.wing/, /^i2c0\.48$/],
+    ['ADS1115 not answering at 0x48 (VDD, GND, ADDR to GND, SDA/SCL)', 'Failed ADS1115 reads (loose I2C0 wire)', 'Switched off (`solar off`)', 'Clipped: past the 4.096 V range', 'No voltage in bright light (panel or load unplugged)', 'One panel far below the other'], r => {
     if (!need(r)) return;
-    if (!t.solar) { r.lvl = 'off'; r.say = 'Reading switched off'; r.rows.push(['Reading', 'off (SOLAR_SENSE 0)']); r.action = ['Read them now', 'solar on']; return; }
+    const ads = hFresh && h.adc_kind === 'ads1115';
+    if (ads) {
+      r.rows.push(['ADS1115', h.adc ? 'answering at 0x48' : 'NOT answering']);
+      if (!h.adc) r.issues.push({lvl: 'bad', what: 'The ADS1115 is not answering at 0x48.', fix: 'Check its VDD (3V3), GND, ADDR to GND, and SDA/SCL on the I2C0 rails.'});
+      const er = perSec(x => x.adc_err);
+      if (h.adc_err) r.rows.push(['Failed reads', h.adc_err + (H.hist.length > 1 ? ` (${er.toFixed(1)}/s)` : '')]);
+      if (h.adc && er > 0.5) r.issues.push({lvl: 'warn', what: 'ADS1115 reads keep failing.', fix: 'A loose SDA/SCL lead on the I2C0 rails, or a long unshielded run.'});
+    }
+    if (!t.solar) { r.lvl = r.issues.length ? r.lvl : 'off'; r.say = 'Reading switched off'; r.rows.push(['Reading', 'off']); r.action = ['Read them now', 'solar on']; return; }
     r.action = ['Stop reading', 'solar off'];
     r.rows.push(['Right', f(t.wing_mv[0], 1) + ' mV · ' + f(t.wing_uw[0]) + ' µW'], ['Left', f(t.wing_mv[1], 1) + ' mV · ' + f(t.wing_uw[1]) + ' µW']);
-    if (hFresh) [0, 1].forEach(i => { if (h.wing_clip[i]) r.issues.push({lvl: 'warn', what: `${['Right', 'Left'][i]} panel at the ADC's top: clipped.`, fix: 'More than 3.3 V: the 47 Ω load is missing, or add a divider.'}); });
+    if (hFresh) [0, 1].forEach(i => { if (h.wing_clip[i]) r.issues.push({lvl: 'warn', what: `${['Right', 'Left'][i]} panel clipped at the top of the ADC's range.`, fix: ads ? 'Over 4.1 V: the 47 Ω load is missing, or the input touches 3V3.' : 'More than 3.3 V: the 47 Ω load is missing, or add a divider.'}); });
     const bright = Math.max(...t.lux) > 1000;
     [0, 1].forEach(i => { if (bright && t.wing_mv[i] < 2) r.issues.push({lvl: 'warn', what: `${['Right', 'Left'][i]} panel reads nothing in bright light.`, fix: 'Panel unplugged, a broken wire, or the wing turned away.'}); });
     const [a, b] = t.wing_uw; if (bright && Math.max(a, b) > 50 && Math.min(a, b) < 0.2 * Math.max(a, b)) r.issues.push({lvl: 'warn', what: 'One panel makes under a fifth of the other.', fix: 'Shaded, angled away, or a cracked cell.'});

@@ -49,13 +49,15 @@ TESTS = [
     ("i2c", "i2c0.68", "PASS", "MPU-6050 answers at 0x68"),
     ("i2c", "i2c0.23", "PASS", "rear BH1750 (J6) answers at 0x23"),
     ("i2c", "i2c0.3c", "PASS", "OLED (J5) answers at 0x3C"),
+    ("i2c", "i2c0.48", "PASS", "ADS1115 (ADDR to GND) answers at 0x48"),
     ("i2c", "i2c0.compass", "SKIP", "bottom compass off (BODY_COMPASS 0)"),
     ("imu", "imu.id", "PASS", "WHO_AM_I 0x68, a real MPU-6050"),
     ("imu", "imu.int", "PASS", "INT on GP15 follows the gyro's data-ready"),
     ("imu", "imu.gyro", "PASS", "held still: drift 0.04 deg/s, noise 0.031 deg/s"),
-    ("adc", "adc", "PASS", "Pico ADC: wings GP27 and GP28 (GP26 unused, no divider)"),
+    ("adc", "adc", "PASS", "ADS1115: wings A1 (right) and A3 (left) (A0 not read, no divider)"),
     ("adc", "adc.battery", "SKIP", "not read: no divider fitted (VBAT_SENSE 0), watch the DROK display"),
-    ("adc", "adc.wings", "SKIP", "solar reading off (SOLAR_SENSE 0): `solar on`, then test adc"),
+    ("adc", "adc.wing_right", "PASS", "A1 312.00 mV, 2071 uW, range 0.512 V; shine a light on it and run again: should rise"),
+    ("adc", "adc.wing_left", "PASS", "A3 298.00 mV, 1889 uW, range 0.512 V; shine a light on it and run again: should rise"),
     ("light", "light.rear", "PASS", "212 lux"),
     ("light", "light.front_right", "PASS", "355 lux"),
     ("light", "light.front_left", "PASS", "340 lux"),
@@ -93,7 +95,7 @@ class Sat:
         self.frame = bytes(1024)
         self.body_cal = 0
         self.calbody_until = 0.0
-        self.solar = False
+        self.solar = True  # SOLAR_SENSE 1: the ADS1115 reads the wings from power-up
         self.face = "xinrong"
         self.turn_rate = 0.0   # deg/s asked, + anticlockwise
         self.turn_at = 0.0     # when `turn` last came
@@ -163,8 +165,8 @@ class Sat:
                 "wheel": round(self.wheel),
                 "cmd": round(self.target), "volts": 3.1 if self.mode != "idle" else 0,
                 "lux": [round(r(300 + 200 * math.cos(math.radians(sun - 30)))), round(r(300 + 200 * math.cos(math.radians(sun + 30)))), round(r(80))],
-                "wing_uw": [round(r(400), 1), round(r(380), 1)] if self.solar else [0, 0],
-                "wing_mv": [312.0, 298.0] if self.solar else [0, 0],
+                "wing_uw": [round(r(400), 1), round(r(380), 1)] if self.solar and "adc" not in self.broken else [0, 0],
+                "wing_mv": [312.0, 298.0] if self.solar and "adc" not in self.broken else [0, 0],
                 "wing_deg": self.wings[:], "wing_state": ["holding", "holding"], "vbat": None,
                 "body": 0.0, "body_cal": 0, "body_g": 0, "body_sat": 0, "calbody": 0,
                 "low_battery": 0, "seen": {**{k: int(k not in self.broken and not (k in ("left", "right") and "i2c1" in self.broken))
@@ -202,7 +204,8 @@ class Sat:
                         "mag": 3900 if "magnet" in b else 420 if "weak" in b else 1820, "pp": 7, "pp_want": 7},
                 "drv": {"nft": 0 if "nft" in b else 1, "en": int(self.mode != "idle"), "fault_rpm": 0},
                 "core1": {"ticks": self.ms() * 5, "worst": 260 if "late" in b else 140, "late": 900 if "late" in b else 0},
-                "servo": [1, 1], "wing_clip": [0, 0], "oled": int("oled" not in b), "oled_err": self.ms() // 10 if "oledbus" in b else 0, "touch": int("touch" in b),
+                "servo": [1, 1], "wing_clip": [0, 0], "oled": int("oled" not in b), "oled_err": self.ms() // 10 if "oledbus" in b else 0,
+                "adc": int("adc" not in b), "adc_err": self.ms() // 10 if "adc" in b else 0, "adc_kind": "ads1115", "touch": int("touch" in b),
                 "pats": 3, "wifi": {"mode": "own network", "rssi": 0, "client": 1, "dropped": 4096 if "wifi" in b else 0},
                 "ble": 0, "ota": 0}
 
@@ -238,7 +241,7 @@ class Sat:
             self.turn_rate, self.turn_at = rate, time.time()
         elif c == "solar" and len(w) > 1:
             self.solar = w[1] == "on"
-            out(f"solar reading {'on' if self.solar else 'off'} (GP27 right, GP28 left)")
+            out(f"solar reading {'on' if self.solar else 'off'} (ADS1115 A1 right, A3 left)")
         elif c == "face":
             self.face = "nina" if len(w) > 1 and w[1] == "nina" else "xinrong"
             out("face: " + ("Nina's eyes" if self.face == "nina" else "Xinrong's face"))
@@ -266,7 +269,7 @@ class Sat:
             self.screen_ms = 1000 // max(1, min(12, hz)) if len(w) > 1 and w[1] == "on" else 0
         elif c == "fake" and len(w) > 2 and w[1] in ("break", "fix"):
             parts = {"gyro", "frozen", "rear", "left", "right", "enc", "magnet", "nft", "i2c1", "oled", "brownout", "weak", "nomagnet", "oledbus",
-                     "late", "wifi", "touch", "saturate", "slowbus"}
+                     "late", "wifi", "touch", "saturate", "slowbus", "adc"}
             if w[2] == "all" and w[1] == "fix":
                 self.broken.clear()
             elif w[2] in parts:

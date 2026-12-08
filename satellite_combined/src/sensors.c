@@ -35,6 +35,26 @@
 #define ADC_BATTERY_SAMPLES 16
 #define ADC_CLIP_COUNTS 4090.0f
 
+// ADS1115 (WING_ADC_ADS1115 1): one conversion at a time, single-shot, 860 samples/s (1.2 ms each), comparator off.
+// Each control step reads the conversion started on the step before and starts the next one, so the bus never waits.
+#define ADS_RESULT_REG 0x00
+#define ADS_CONFIG_REG 0x01
+#define ADS_START 0x8000
+#define ADS_SINGLE 0x0100
+#define ADS_860SPS 0x00E0
+#define ADS_NO_COMP 0x0003
+#define ADS_MUX(ch) ((uint16_t)((4 + (ch)) << 12)) // single-ended, against GND
+#define ADS_BATTERY_CH 0
+#define ADS_WING_RIGHT_CH 1
+#define ADS_WING_LEFT_CH 3
+// Ranges (PGA): 1 = +/-4.096 V, 2 = 2.048, 3 = 1.024, 4 = 0.512, 5 = 0.256. The divider puts a full 2S pack (8.4 V)
+// at 1.51 V and a 3S at 2.27 V, so the battery always uses 4.096 V.
+#define ADS_BATTERY_PGA 1
+#define ADS_WING_MOST_SENSITIVE 5
+#define ADS_WING_LEAST_SENSITIVE 1 // 4.096 V: two cells in series can pass 2.048 V in bright light
+#define ADS_UP_RANGE 29000         // over this, use the next bigger range
+#define ADS_DOWN_RANGE 7000        // under this, the next smaller range still fits it with room (x2 is 14000)
+
 // Bottom compass, GY-271. From the datasheets; the QMC5883P has not been tried on a real board yet.
 // QMC5883L: X Y Z little-endian from 0x00, status 0x06 (bit 1 overflow), control 0x09, set/reset period 0x0B
 #define QMC_L_DATA 0x00
@@ -403,6 +423,131 @@ bool sensors_read_regs(uint8_t addr, uint8_t reg, uint8_t *buf, int n) {
     return i2c_read_timeout_us(I2C_BUS, addr, buf, n, false, TIMEOUT_US) == n;
 }
 
+static void set_wing(int side, float volts, float range, bool clipped) {
+    if (volts < 0.0f) volts = 0.0f; // a few counts below zero in the dark
+    float mv = volts * 1000.0f;
+    float uw = volts * volts / WING_LOAD_OHMS * 1e6f;
+    if (side) {
+        sensors.wing_left_mv = mv, sensors.wing_left_uw = uw, sensors.wing_left_clipped = clipped;
+        sensors.wing_left_range = range;
+    } else {
+        sensors.wing_right_mv = mv, sensors.wing_right_uw = uw, sensors.wing_right_clipped = clipped;
+        sensors.wing_right_range = range;
+    }
+}
+
+static void wings_dark(void) {
+    sensors.wing_right_mv = sensors.wing_left_mv = 0.0f;
+    sensors.wing_right_uw = sensors.wing_left_uw = 0.0f;
+    sensors.wing_right_clipped = sensors.wing_left_clipped = false;
+}
+
+static unsigned slot;
+
+#if WING_ADC_ADS1115
+
+static bool write16(uint8_t addr, uint8_t reg, uint16_t v) {
+    uint8_t b[3] = {reg, (uint8_t)(v >> 8), (uint8_t)v};
+    return write_bytes(addr, b, 3);
+}
+
+static float range_volts(int pga) {
+    return 4.096f / (float)(1 << (pga - 1));
+}
+
+static bool ads_start(int ch, int pga) {
+    uint16_t cfg = ADS_START | ADS_MUX(ch) | (uint16_t)(pga << 9) | ADS_SINGLE | ADS_860SPS | ADS_NO_COMP;
+    return write16(ADDR_ADS, ADS_CONFIG_REG, cfg);
+}
+
+// The round: right wing, left wing, right, left, ... and the battery every tenth slot (with VBAT_SENSE).
+typedef struct {
+    int ch, pga;
+} ads_job_t;
+
+static int wing_pga[2] = {ADS_WING_MOST_SENSITIVE, ADS_WING_MOST_SENSITIVE}; // [0] right, [1] left
+static ads_job_t pending = {-1, 0};
+static unsigned fails_in_a_row;
+#define ADS_DARK_AFTER 5 // failed reads in a row (about 50 ms) before the wings are told it is dark
+
+static void ads_failed(int ch) {
+    sensors.adc_ok = false;
+    sensors.adc_errors++;
+    if (ch == ADS_BATTERY_CH) sensors.battery_ok = false;
+    // A dead ADS1115 must not leave old readings for the wings to chase; one glitch should not start a re-sweep
+    else if (++fails_in_a_row >= ADS_DARK_AFTER) wings_dark();
+}
+
+static ads_job_t next_job(void) {
+    unsigned k = slot++ % 10;
+    if (VBAT_SENSE && k == 9) return (ads_job_t){ADS_BATTERY_CH, ADS_BATTERY_PGA};
+    if (!sensors.solar_on) return (ads_job_t){-1, 0}; // nothing to read this slot
+    int side = (int)(k & 1u);
+    return (ads_job_t){side ? ADS_WING_LEFT_CH : ADS_WING_RIGHT_CH, wing_pga[side]};
+}
+
+static void store(ads_job_t job, int16_t raw) {
+    float volts = (float)raw * range_volts(job.pga) / 32768.0f;
+    if (job.ch == ADS_BATTERY_CH) {
+        sensors.battery_ok = true;
+        sensors.vbat = volts * VBAT_DIVIDER;
+        return;
+    }
+    if (!sensors.solar_on) return; // turned off while this one was converting
+    // The 10k guard and the ADS1115's own input load (about 0.7 Mohm on the smallest range) read about 1 % low.
+    // That is the same at every angle, so the tracking does not care.
+    int side = job.ch == ADS_WING_LEFT_CH;
+    set_wing(side, volts, range_volts(job.pga), raw >= 32767);
+    // Pick the range for this wing's next reading
+    int mag = raw < 0 ? -raw : raw;
+    if (mag > ADS_UP_RANGE && wing_pga[side] > ADS_WING_LEAST_SENSITIVE) wing_pga[side]--;
+    else if (mag < ADS_DOWN_RANGE && wing_pga[side] < ADS_WING_MOST_SENSITIVE) wing_pga[side]++;
+}
+
+// Every control step: collect the conversion started last step, start the next. About 200 us of bus time.
+void sensors_read_adc(void) {
+    if (pending.ch >= 0) {
+        int16_t raw;
+        if (read16(ADDR_ADS, ADS_RESULT_REG, &raw)) {
+            sensors.adc_ok = true;
+            fails_in_a_row = 0;
+            store(pending, raw);
+        } else {
+            ads_failed(pending.ch);
+        }
+    }
+    pending = next_job();
+    if (pending.ch >= 0 && !ads_start(pending.ch, pending.pga)) {
+        ads_failed(pending.ch);
+        pending.ch = -1;
+    }
+}
+
+void sensors_solar(bool on) {
+    sensors.solar_on = on;
+    if (!on) wings_dark(); // off reads as no light at all
+}
+
+void sensors_read_adc_all(void) {
+    // Ten slots cover both wings and the battery; a few rounds let the wing ranges settle
+    slot = 0;
+    for (int i = 0; i < 30; i++) {
+        sensors_read_adc();
+        sleep_ms(2);
+    }
+    sensors_read_adc(); // collect the last one
+}
+
+static void adc_setup(void) {
+    // Ask for a reading of the battery channel (harmless with no divider: it reads 0) just to see it answer
+    sensors.adc_ok = ads_start(ADS_BATTERY_CH, ADS_BATTERY_PGA);
+    pending = (ads_job_t){-1, 0};
+    sensors_solar(SOLAR_SENSE);
+    sensors.wing_right_range = sensors.wing_left_range = range_volts(ADS_WING_MOST_SENSITIVE);
+}
+
+#else // Pico ADC
+
 // Mean of n samples of one ADC input, in counts
 static float adc_mean(unsigned input, int n) {
     adc_select_input(input);
@@ -413,20 +558,8 @@ static float adc_mean(unsigned input, int n) {
 
 static void store_wing(int side, float counts) {
     // The 10k guard into the ADC's high input impedance costs nothing measurable
-    float volts = counts * ADC_FULL_SCALE_V / ADC_COUNTS;
-    float mv = volts * 1000.0f;
-    float uw = volts * volts / WING_LOAD_OHMS * 1e6f;
-    bool clipped = counts >= ADC_CLIP_COUNTS;
-    if (side) {
-        sensors.wing_left_mv = mv, sensors.wing_left_uw = uw, sensors.wing_left_clipped = clipped;
-        sensors.wing_left_range = ADC_FULL_SCALE_V;
-    } else {
-        sensors.wing_right_mv = mv, sensors.wing_right_uw = uw, sensors.wing_right_clipped = clipped;
-        sensors.wing_right_range = ADC_FULL_SCALE_V;
-    }
+    set_wing(side, counts * ADC_FULL_SCALE_V / ADC_COUNTS, ADC_FULL_SCALE_V, counts >= ADC_CLIP_COUNTS);
 }
-
-static unsigned slot;
 
 // Every control step: both wings, and the battery every tenth step. About 150 us.
 void sensors_read_adc(void) {
@@ -449,17 +582,25 @@ void sensors_solar(bool on) {
         adc_gpio_init(PIN_ADC_WING_LEFT);
     }
     sensors.solar_on = on;
-    if (!on) { // off reads as no light at all
-        sensors.wing_right_mv = sensors.wing_left_mv = 0.0f;
-        sensors.wing_right_uw = sensors.wing_left_uw = 0.0f;
-        sensors.wing_right_clipped = sensors.wing_left_clipped = false;
-    }
+    if (!on) wings_dark(); // off reads as no light at all
 }
 
 void sensors_read_adc_all(void) {
     slot = 0; // so this call reads the battery too
     sensors_read_adc();
 }
+
+static void adc_setup(void) {
+    adc_init();
+#if VBAT_SENSE
+    adc_gpio_init(PIN_ADC_BATTERY); // analog: no digital input, no pulls
+#endif
+    sensors_solar(SOLAR_SENSE);
+    sensors.adc_ok = true; // inside the Pico: nothing to answer or not
+    sensors.wing_right_range = sensors.wing_left_range = ADC_FULL_SCALE_V;
+}
+
+#endif
 
 uint32_t i2c0_baud; // what the SDK actually set, for `status`
 
@@ -512,12 +653,6 @@ void sensors_init(void) {
         sensors_read_body();
     }
 
-    adc_init();
-#if VBAT_SENSE
-    adc_gpio_init(PIN_ADC_BATTERY); // analog: no digital input, no pulls
-#endif
-    sensors_solar(SOLAR_SENSE);
-    sensors.adc_ok = true; // inside the Pico: nothing to answer or not
-    sensors.wing_right_range = sensors.wing_left_range = ADC_FULL_SCALE_V;
+    adc_setup();
     sensors.oled_ok = oled_init();
 }
