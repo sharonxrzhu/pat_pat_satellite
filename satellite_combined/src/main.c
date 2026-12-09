@@ -23,6 +23,9 @@
 // [combined] Ashee's remote receiver and Xinrong's face (satellite_combined/ours/)
 #include "drive.h"
 #include "face.h"
+#ifdef PATPAT_ALL
+#include "boot_select.h" // [combined] bench menu and full satellite in one firmware
+#endif
 #include "remote_link.h"
 
 #define RPM_TO_RAD (TWO_PI_F / 60.0f)
@@ -157,6 +160,7 @@ static void print_status(void) {
            (unsigned long)motor.overruns);
     link_print_status();
     remote_link_print_status(); // [combined]
+    printf("oled: %lu strips sent, %lu failed\n", (unsigned long)sensors.oled_pages, (unsigned long)sensors.oled_errors); // [combined]
     printf("seen: gyro %d rear %d left %d right %d adc %d oled %d body %d\n", sensors.gyro_ok, sensors.rear_ok,
            motor.left_ok, motor.right_ok, sensors.adc_ok, sensors.oled_ok, sensors.body_ok);
 }
@@ -265,6 +269,12 @@ static void run_command(char *line) {
         printf("face: %s\n", nina_eyes ? "Nina's eyes" : "Xinrong's face");
     } else if (!strcmp(word, "ping")) {
         printf("pong %lu\n", (unsigned long)to_ms_since_boot(get_absolute_time()));
+#ifdef PATPAT_ALL
+    } else if (!strcmp(word, "bench")) { // [combined] back to the bench test menu
+        stop();
+        printf("motor off, restarting into the bench test menu...\n");
+        boot_into(false);
+#endif
     } else if (!strcmp(word, "beep")) {
         beep(arg ? atoi(arg) : 200);
     } else if (!strcmp(word, "set")) {
@@ -272,7 +282,7 @@ static void run_command(char *line) {
     } else {
         printf("commands: status, point, wheel <rpm>, stop, wings on|off, wing r|l <deg>, clear, log on|off, "
                "calgyro, beep [ms], set <name> <value>, test [name], tele on [hz]|off, wifi, ping, "
-               "mood <idle|search|turn|happy|worried|startled|tired|fault|auto>, screen on [hz]|off, face xinrong|nina\n");
+               "mood <idle|search|turn|happy|worried|startled|tired|fault|auto>, screen on [hz]|off, face xinrong|nina, bench\n");
     }
 }
 
@@ -495,7 +505,11 @@ static void tele_line(uint32_t ms) {
            eyes_mood_names[current_mood]);
 }
 
+#ifdef PATPAT_ALL
+int satellite_main(void) { // [combined] ours/boot_select.c picks this or the bench menu
+#else
 int main(void) {
+#endif
     stdio_init_all();
     gpio_init(PIN_LED);
     gpio_set_dir(PIN_LED, GPIO_OUT);

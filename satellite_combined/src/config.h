@@ -62,7 +62,7 @@
 #define MOTOR_KV 260.0f    // listing value
 #define MOTOR_OHMS 5.0f    // ASSUMED: measure phase to phase with a multimeter, then divide by 2
 #define MOTOR_MAX_AMPS 2.0f
-#define ALIGN_VOLTS 2.0f   // ASSUMED: enough to pull the rotor round; raise it if alignment fails
+#define ALIGN_VOLTS 4.0f   // [combined] 2.0 did not pull our wheel round ("rotor did not move"); raise it if alignment fails
 #define WHEEL_KP 0.3f      // V per rad/s. The simulator uses 0.05, too slow to steer the body
 #define WHEEL_KI 2.0f      // V per rad
 #define WHEEL_LIMIT_RPM 2000.0f   // pointing never asks for more than this

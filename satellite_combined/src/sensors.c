@@ -11,6 +11,7 @@
 #define I2C_BUS i2c0
 #define I2C_HZ 400000
 #define TIMEOUT_US 2000
+#define OLED_TIMEOUT_US 6000 // [combined] one 129-byte screen strip needs about 2.9 ms
 
 #define DEG_TO_RAD 0.0174532925f
 
@@ -110,8 +111,12 @@ int oled_send_page(const uint8_t *frame, int page) {
         uint8_t b[129];
         b[0] = 0x40; // what follows is pixels
         memcpy(b + 1, frame + page * 128, 128);
-        oled_commands(where, 3);
-        write_bytes(ADDR_OLED, b, sizeof b);
+        bool ok = oled_commands(where, 3);
+        // [combined] a 129-byte strip takes about 2.9 ms at 400 kHz, longer than TIMEOUT_US (2 ms), so it was
+        // always cut off two-thirds across: the right of the screen kept old pixels. Give it room.
+        ok = i2c_write_timeout_us(I2C_BUS, ADDR_OLED, b, sizeof b, false, OLED_TIMEOUT_US) == (int)sizeof b && ok;
+        sensors.oled_pages++;                // [combined] count it
+        if (!ok) sensors.oled_errors++;
     }
     return (page + 1) % 8;
 }

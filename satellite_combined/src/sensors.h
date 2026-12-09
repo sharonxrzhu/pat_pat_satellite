@@ -5,6 +5,7 @@
 
 typedef struct {
     bool gyro_ok, rear_ok, adc_ok, battery_ok, oled_ok, body_ok;
+    uint32_t oled_pages, oled_errors; // [combined] screen strips sent / failed, to spot I2C trouble
     // Bottom AS5600: the body's angle against the magnet on the stand's fixed axle, 0..2 pi. Zero is wherever the
     // magnet happened to be glued; body_magnet says whether the chip sees it at all
     float body_angle;

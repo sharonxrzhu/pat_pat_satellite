@@ -93,9 +93,14 @@ cmake --build build      # -> build/satellite.uf2
 | `l` | The three BH1750s: rear (I2C0, 0x23), front-right (I2C1, 0x23), front-left (I2C1, 0x5C) |
 | `t` | Touch sensor on GP9: prints each touch and release |
 | `w`, `n` | Wing servos (GP12 right, GP13 left): sweep flat, up 30, down 30, flat; or hold both flat. Needs the battery on for the 5 V |
+| `1` | Motor only, open-loop. `+`/`-` speed (up to 1200 rpm), `v`/`c` voltage (up to 7 V) |
+| `2` … `6` | Combination test, one more part each level: OLED + touch, + light sensors, + IMU, + wing servos, + motor. Watch the I2C error counts |
+| `m` | Move the satellite: the wheel ramps up, holds, reverses, holds, stops (about 15 s) and the IMU's gyro measures how far the body turned. Hang it from a thread or put it on its stand first |
 | `i`, `a`, `x`, `p` | I2C scans and a per-pin probe for finding wiring faults |
 
-Tested on the bench: the IMU, OLED, all three light sensors and the touch wiring answer.
+Tested on the bench: the IMU, OLED, all three light sensors and the touch wiring answer, and the motor spins open-loop.
+
+`bench_max` is the same firmware, but it starts the motor on its own and ramps it to full speed, with no keys needed.
 
 ## Not tested yet
 
