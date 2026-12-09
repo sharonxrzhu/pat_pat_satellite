@@ -12,6 +12,7 @@ pico_sdk_init()
 add_executable(satellite
     src/main.c
     src/motor.c
+    src/motor_n20.c     # the wheel as an N20 on a DRV8833 (WHEEL_N20 1)
     src/sensors.c
     src/foc_math.c
     src/compass.c

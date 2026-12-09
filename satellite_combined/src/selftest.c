@@ -223,7 +223,9 @@ static void judge_magnet(const char *name, uint8_t st, uint8_t agc, uint16_t mag
 
 static void test_encoders(void) {
     // wheel AS5600, read by core 1 at start-up and after each `clear`
-    if (motor.fault == FAULT_NO_ENCODER && motor.enc_status == 0)
+    if (WHEEL_N20)
+        result("enc.wheel", "SKIP", "N20 wheel runs without an encoder (WHEEL_N20 1)");
+    else if (motor.fault == FAULT_NO_ENCODER && motor.enc_status == 0)
         result("enc.wheel", "FAIL", "wheel AS5600 (J7/J16, I2C1) not answering");
     else
         judge_magnet("enc.wheel", motor.enc_status, motor.enc_agc, motor.enc_magnitude, NAN); // read again every second
@@ -371,8 +373,11 @@ static void test_wheel(const selftest_ctx_t *ctx) {
         result("wheel.align", "FAIL", "%s", motor.state == MOTOR_FAULT ? motor_fault_name(motor.fault) : "alignment took over 8 s");
         return;
     }
-    result("wheel.align", motor.pole_pairs_seen == POLE_PAIRS ? "PASS" : "FAIL", "%d pole pairs, direction %d",
-           motor.pole_pairs_seen, motor.direction);
+    if (WHEEL_N20)
+        result("wheel.align", "SKIP", "N20 brushed motor: nothing to align");
+    else
+        result("wheel.align", motor.pole_pairs_seen == POLE_PAIRS ? "PASS" : "FAIL", "%d pole pairs, direction %d",
+               motor.pole_pairs_seen, motor.direction);
 
     const float want = 300.0f * RPM_TO_RAD * WHEEL_SIGN;
     motor.target = want;
@@ -389,6 +394,11 @@ static void test_wheel(const selftest_ctx_t *ctx) {
     motor.want_run = false;
     if (motor.state == MOTOR_FAULT) {
         result("wheel.spin", "FAIL", "%s", motor_fault_name(motor.fault));
+        return;
+    }
+    if (WHEEL_N20) { // no encoder: the speed is the estimate from the volts, so only the drive itself is checked
+        result("wheel.spin", "WARN", "drove 300 rpm open loop at %.1f V for 1.5 s: no encoder, so look that it turned",
+               fabsf(motor.volts) > 0.0f ? fabsf(motor.volts) : 300.0f / N20_RATED_RPM * N20_RATED_V);
         return;
     }
     float err = fabsf(got - want) / fabsf(want);
@@ -445,6 +455,10 @@ static void phase_sweep(const char *name, float volts, int dir) {
 }
 
 static void test_phases(const selftest_ctx_t *ctx) {
+    if (WHEEL_N20) {
+        result("phases", "SKIP", "N20 brushed motor: no phases to sweep");
+        return;
+    }
     if (!ctx->idle) {
         result("phases", "FAIL", "refused: `stop` first");
         return;

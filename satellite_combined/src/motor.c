@@ -1,3 +1,6 @@
+#include "config.h"
+#if !WHEEL_N20 // WHEEL_N20 1 uses motor_n20.c instead
+
 #include "motor.h"
 
 #include <math.h>
@@ -509,3 +512,5 @@ void motor_start(void) {
     }
     multicore_launch_core1(core1_main);
 }
+
+#endif // !WHEEL_N20

@@ -83,6 +83,17 @@
 // #define BODY_CAL_SAVED ax, ay, cx, cy, w00, w01, w11, sign, zero
 
 // --- Motor -----------------------------------------------------------------------------------------
+// Which wheel motor (2026-12-09, Nina: "no encoder, this motor and this driver").
+// WHEEL_N20 1: an N20 brushed gear motor (720 rpm at its rated volts) on a DRV8833, run open loop with no encoder
+//   (src/motor_n20.c). DRV8833 AIN1 = PIN_IN1 (GP2), AIN2 = PIN_IN2 (GP3), EEP/nSLEEP = PIN_EN (GP5, J1 open),
+//   ULT (nFAULT, optional) = PIN_NFT (GP6). AOUT1/AOUT2 to the motor. VM straight from the 2S pack, NOT the 12 V
+//   step-up: the DRV8833 takes 10.8 V at most. The wheel speed is estimated from the volts, not measured.
+// WHEEL_N20 0: the 2204 gimbal BLDC on the SimpleFOC Mini with the AS5600 (src/motor.c), everything below.
+#define WHEEL_N20 1
+#define N20_RATED_V 6.0f      // ASSUMED: 6 V N20 (720 rpm at 6 V, as tested on the bench). Never driven past this
+#define N20_RATED_RPM 720.0f  // output shaft, no load, at N20_RATED_V
+#define N20_START_V 1.2f      // below this the gearbox doesn't start turning (bench: 0.8 V sat still)
+#define N20_SPINUP_S 0.2f     // ASSUMED: time constant of the speed estimate (wheel + flywheel)
 #define POLE_PAIRS 7       // ASSUMED: 2204 with 14 poles. The startup alignment checks it
 #define MOTOR_KV 260.0f    // listing value
 #define MOTOR_OHMS 5.0f    // ASSUMED: measure phase to phase with a multimeter, then divide by 2
@@ -103,7 +114,11 @@
 #define ALIGN_VOLTS 2.0f   // ASSUMED: enough to pull the rotor round; raise it if alignment fails
 #define WHEEL_KP 0.3f      // V per rad/s. The simulator uses 0.05, too slow to steer the body
 #define WHEEL_KI 2.0f      // V per rad
+#if WHEEL_N20
+#define WHEEL_LIMIT_RPM 700.0f    // the N20's top speed is 720 rpm at its rated volts
+#else
 #define WHEEL_LIMIT_RPM 2000.0f   // pointing never asks for more than this
+#endif
 #define WHEEL_TRIP_RPM 2600.0f    // over this the motor is shut off
 #define PWM_HZ 25000
 #define FOC_PERIOD_US 200         // inner loop, 5 kHz
