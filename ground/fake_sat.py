@@ -49,21 +49,20 @@ TESTS = [
     ("i2c", "i2c0.68", "PASS", "MPU-6050 answers at 0x68"),
     ("i2c", "i2c0.23", "PASS", "rear BH1750 (J6) answers at 0x23"),
     ("i2c", "i2c0.3c", "PASS", "OLED (J5) answers at 0x3C"),
-    ("i2c", "i2c0.48", "PASS", "ADS1115 (ADDR to GND) answers at 0x48"),
     ("i2c", "i2c0.40", "PASS", "INA219 battery monitor answers at 0x40"),
     ("i2c", "i2c0.compass", "SKIP", "bottom compass off (BODY_COMPASS 0)"),
     ("imu", "imu.id", "PASS", "WHO_AM_I 0x68, a real MPU-6050"),
     ("imu", "imu.int", "PASS", "INT on GP15 follows the gyro's data-ready"),
     ("imu", "imu.gyro", "PASS", "held still: drift 0.04 deg/s, noise 0.031 deg/s"),
-    ("adc", "adc", "PASS", "ADS1115: wings A1 (right) and A3 (left) (A0 not read)"),
+    ("adc", "adc", "PASS", "Pico ADC: wings GP27 and GP28 (GP26 unused)"),
     ("adc", "adc.battery", "PASS", "7.82 V (2 cells, 3.91 V each), INA219"),
     ("adc", "adc.current", "PASS", "0.181 A out of the pack, motor off"),
-    ("adc", "adc.wing_right", "PASS", "A1 312.00 mV, 2071 uW, range 0.512 V; shine a light on it and run again: should rise"),
-    ("adc", "adc.wing_left", "PASS", "A3 298.00 mV, 1889 uW, range 0.512 V; shine a light on it and run again: should rise"),
+    ("adc", "adc.wing_right", "PASS", "GP27 312.00 mV, 2071 uW, range 3.300 V; shine a light on it and run again: should rise"),
+    ("adc", "adc.wing_left", "PASS", "GP28 298.00 mV, 1889 uW, range 3.300 V; shine a light on it and run again: should rise"),
     ("light", "light.rear", "PASS", "212 lux"),
     ("light", "light.front_right", "PASS", "355 lux"),
     ("light", "light.front_left", "PASS", "340 lux"),
-    ("enc", "enc.wheel", "PASS", "magnet good: agc 128 of 255, magnitude 1980"),
+    ("enc", "enc.wheel", "SKIP", "N20 wheel runs without an encoder (WHEEL_N20 1)"),
     ("enc", "enc.body", "SKIP", "bottom compass off (BODY_COMPASS 0)"),
     ("driver", "driver", "PASS", "nFT high: no fault reported (also reads high with the pack unplugged: check the DROK display)"),
     ("driver", "driver.motor_core", "PASS", "motor loop worst 41 us of 200, 0 late"),
@@ -76,8 +75,8 @@ TESTS = [
 MOVING = {
     "servos": [("servo.right", "LOOK", "right wing: flat, cells up 30 deg, down 30 deg, flat. Wrong way? flip WING_RIGHT_SIGN"),
                ("servo.left", "LOOK", "left wing: flat, cells up 30 deg, down 30 deg, flat. Wrong way? flip WING_LEFT_SIGN")],
-    "wheel": [("wheel.align", "PASS", "7 pole pairs, direction 1"),
-              ("wheel.spin", "PASS", "asked 300 rpm, got 296 rpm at 1.4 V; loop worst 44 us")],
+    "wheel": [("wheel.align", "SKIP", "N20 brushed motor: nothing to align"),
+              ("wheel.spin", "WARN", "drove 300 rpm open loop at 3.1 V for 1.5 s: no encoder, so look that it turned")],
 }
 
 
@@ -107,6 +106,7 @@ class Sat:
         self.broken = set()   # `fake break <part>`: lets the Health page's red states be tried without hardware
         self.enc_raw = 0
         self.errs = {"gyro": 0, "rear": 0, "left": 0, "right": 0, "enc": 0}
+        self.parts_off = set()  # `part <name> off` from the Health page
         self.eyes = load_eyes()
         threading.Thread(target=self.draw_loop, daemon=True).start()
 
@@ -170,6 +170,9 @@ class Sat:
                 "wing_uw": [round(r(400), 1), round(r(380), 1)] if self.solar and "adc" not in self.broken else [0, 0],
                 "wing_mv": [312.0, 298.0] if self.solar and "adc" not in self.broken else [0, 0],
                 "wing_deg": self.wings[:], "wing_state": ["holding", "holding"],
+                "touch": int(self.ms() % 9000 < 700), "servo_us": [round(1500 + 10 * self.wings[0]), round(1500 - 10 * self.wings[1])],
+                "acc": [round(random.gauss(0.01, 0.004), 3), round(random.gauss(-0.02, 0.004), 3), round(random.gauss(1.0, 0.004), 3)],
+                "gxy": [round(random.gauss(0.3, 0.05), 2), round(random.gauss(-0.4, 0.05), 2)], "imu_c": 27.4,
                 "vbat": None if "ina" in self.broken else round(7.82 + random.gauss(0, 0.01), 2),
                 "ibat": None if "ina" in self.broken else round((0.62 if self.mode != "idle" else 0.18) + random.gauss(0, 0.01), 3),
                 "body": 0.0, "body_cal": 0, "body_g": 0, "body_sat": 0, "calbody": 0,
@@ -209,10 +212,13 @@ class Sat:
                 "drv": {"nft": 0 if "nft" in b else 1, "en": int(self.mode != "idle"), "fault_rpm": 0},
                 "core1": {"ticks": self.ms() * 5, "worst": 260 if "late" in b else 140, "late": 900 if "late" in b else 0},
                 "servo": [1, 1], "wing_clip": [0, 0], "oled": int("oled" not in b), "oled_err": self.ms() // 10 if "oledbus" in b else 0,
-                "adc": int("adc" not in b), "adc_err": self.ms() // 10 if "adc" in b else 0, "adc_kind": "ads1115",
+                "adc": int("adc" not in b), "adc_err": self.ms() // 10 if "adc" in b else 0, "adc_kind": "pico",
                 "ina": {"ok": int("ina" not in b), "err": self.ms() // 100 if "ina" in b else 0}, "touch": int("touch" in b),
                 "pats": 3, "wifi": {"mode": "own network", "rssi": 0, "client": 1, "dropped": 4096 if "wifi" in b else 0},
-                "ble": 0, "ota": 0}
+                "ble": 0, "ota": 0, "wheel": "n20", "wheel_max": 700,
+                "cal": {"gain": [1.0, 1.0, 1.0], "gyro_scale": 1.0764, "turncal": 0, "turn_deg": 0.0,
+                        "servo": [[1500.0, 10.0, 1], [1500.0, 10.0, -1]]},
+                "off": sorted(self.parts_off)}
 
     def out_async(self, text):
         if getattr(self, "out", None):
@@ -246,12 +252,15 @@ class Sat:
             self.turn_rate, self.turn_at = rate, time.time()
         elif c == "solar" and len(w) > 1:
             self.solar = w[1] == "on"
-            out(f"solar reading {'on' if self.solar else 'off'} (ADS1115 A1 right, A3 left)")
+            out(f"solar reading {'on' if self.solar else 'off'} (GP27 right, GP28 left)")
         elif c == "face":
             self.face = "nina" if len(w) > 1 and w[1] == "nina" else "xinrong"
             out("face: " + ("Nina's eyes" if self.face == "nina" else "Xinrong's face"))
         elif c in ("calbody", "bodycal"):
             out(f"{c}: bottom compass is off (BODY_COMPASS 0 in config.h)")
+        elif c == "part" and len(w) > 2 and w[2] in ("on", "off"):
+            (self.parts_off.discard if w[2] == "on" else self.parts_off.add)(w[1])
+            out(f"part {w[1]} {w[2]}")
         elif c == "ota":
             out("ota: port 4244, ready")
         elif c == "stop":
@@ -261,7 +270,7 @@ class Sat:
             self.mode, self.point_t = "point", time.time() - self.t0
             out("pointing at the sun")
         elif c == "wheel" and len(w) > 1:
-            self.mode, self.target = "wheel", max(-2000.0, min(2000.0, float(w[1])))
+            self.mode, self.target = "wheel", max(-700.0, min(700.0, float(w[1])))
         elif c == "wing" and len(w) > 2:
             side = 1 if w[1].startswith("l") else 0
             self.wings[side] = max(-85.0, min(85.0, float(w[2])))

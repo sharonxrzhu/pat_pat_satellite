@@ -20,6 +20,7 @@ import glob
 import json
 import os
 import queue
+import re
 import select
 import socket
 import subprocess
@@ -44,11 +45,16 @@ HERE = Path(__file__).resolve().parent
 FLASH_TOOL = HERE.parent / "tools" / "flash_wifi.py"
 SILENT_S = 5.0  # with telemetry on, this long without a byte means the link died quietly: reconnect
 LOGS = HERE / "logs"
+CAL_FILE = HERE / "calibration.json"  # Calibration tab: light gains, gyro scale; sent back with `set` on connect
+CAL_NAMES = ("gain_left", "gain_right", "gain_rear", "gyro_scale", "servo_r_center", "servo_l_center",
+             "servo_r_scale", "servo_l_scale", "servo_r_sign", "servo_l_sign")
+PARTS_FILE = HERE / "parts.json"  # Health page on/off switches, resent with `part <name> on|off` on connect
 BODY_CAL_FILE = HERE / "body_cal.txt"  # the bottom compass's last calibration, sent back to the satellite on connect
 
 TELE_COLUMNS = ["t", "mode", "point", "motor", "fault", "sun", "gyro", "wheel", "cmd", "volts", "lux_left",
                 "lux_right", "lux_rear", "wing_uw_r", "wing_uw_l", "wing_mv_r", "wing_mv_l", "wing_deg_r",
-                "wing_deg_l", "vbat", "body", "loop_us", "late", "mood", "body_cal", "body_g", "turn", "tired"]
+                "wing_deg_l", "vbat", "body", "loop_us", "late", "mood", "body_cal", "body_g", "turn", "tired",
+           "touch", "servo_us_r", "servo_us_l", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "imu_c"]
 
 
 def stamp():
@@ -311,6 +317,8 @@ class Link:
             self.info(f"connected over {self.port.name}")
             self.send(f"tele on {self.args.hz or (5 if self.args.ble else 10)}")
             self.send_body_cal()
+            self.send_cal()
+            self.send_parts()
             self.send("status")
             buf = b""
             last_rx = time.time()
@@ -363,12 +371,16 @@ class Link:
                    t.get("gyro"), t.get("wheel"), t.get("cmd"), t.get("volts"), *t.get("lux", [None] * 3),
                    *t.get("wing_uw", [None] * 2), *t.get("wing_mv", [None] * 2), *t.get("wing_deg", [None] * 2),
                    t.get("vbat"), t.get("body"), t.get("loop_us"), t.get("late"), t.get("mood"), t.get("body_cal"),
-                   t.get("body_g"), t.get("turn"), t.get("tired")]
+                   t.get("body_g"), t.get("turn"), t.get("tired"), t.get("touch"), *t.get("servo_us", [None] * 2),
+                   *t.get("acc", [None] * 3), *t.get("gxy", [None] * 2), t.get("imu_c")]
             self.csv.write(",".join("" if v is None else str(v) for v in row) + "\n")
             return
         self.log.write(f"{datetime.now().isoformat(timespec='seconds')} < {line}\n")
         if line.startswith("BODYCAL v1 "):
             self.save_body_cal(line)
+        m = re.fullmatch(r"part (\w+) (on|off)", line.strip())
+        if m:
+            self.save_part(m.group(1), m.group(2) == "on")
         if line.startswith("TEST "):
             self.handle_test(line)
         self.emit("line", line)
@@ -393,6 +405,59 @@ class Link:
             self.state["tests"].append(r)
             self.test_lines.append(r)
             self.emit("test", r)
+
+    def send_cal(self):
+        """The satellite forgets its light gains and gyro scale at power-off: send the saved ones each time we connect."""
+        try:
+            cal = json.loads(CAL_FILE.read_text())
+        except (OSError, ValueError):
+            return
+        for name in CAL_NAMES:
+            if isinstance(cal.get(name), (int, float)):
+                self.send(f"set {name} {cal[name]:.5f}", quiet=True)
+
+    def save_cal(self, values):
+        """From the Calibration tab: keep these, and set them on the satellite now."""
+        try:
+            cal = json.loads(CAL_FILE.read_text())
+        except (OSError, ValueError):
+            cal = {}
+        changed = {k: float(v) for k, v in values.items() if k in CAL_NAMES and isinstance(v, (int, float))}
+        if not changed:
+            return False
+        for k, v in changed.items():
+            self.send(f"set {k} {v:.5f}")
+        if self.port and "127.0.0.1" in self.port.name:  # the pretend satellite: its numbers would mislead the real one
+            self.info("calibration from the pretend satellite: set, not saved")
+            return True
+        cal.update(changed)
+        cal["saved"] = datetime.now().isoformat(timespec="seconds")
+        CAL_FILE.write_text(json.dumps(cal, indent=2) + "\n")
+        self.info(f"calibration saved to {CAL_FILE.relative_to(HERE.parent)} ({', '.join(f'{k} {v:.4g}' for k, v in changed.items())}); "
+                  "it is sent back on each connect")
+        return True
+
+    def send_parts(self):
+        """Parts switched off on the Health page stay off: the satellite turns everything on at power-on."""
+        try:
+            parts = json.loads(PARTS_FILE.read_text())
+        except (OSError, ValueError):
+            return
+        for name, on in parts.items():
+            if re.fullmatch(r"\w+", name) and isinstance(on, bool):
+                self.send(f"part {name} {'on' if on else 'off'}", quiet=True)
+
+    def save_part(self, name, on):
+        if self.port and "127.0.0.1" in self.port.name:  # the pretend satellite
+            return
+        try:
+            parts = json.loads(PARTS_FILE.read_text())
+        except (OSError, ValueError):
+            parts = {}
+        if parts.get(name) == on:
+            return
+        parts[name] = on
+        PARTS_FILE.write_text(json.dumps(parts, indent=2) + "\n")
 
     def send_body_cal(self):
         """The satellite forgets its compass calibration at power-off, so give it the last one each time we connect."""
@@ -459,7 +524,6 @@ class Link:
 # --- the page -----------------------------------------------------------------------------------------
 
 def make_handler(link):
-    page = (HERE / "web" / "index.html").read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -474,8 +538,9 @@ def make_handler(link):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path in ("/", "/index.html", "/controller", "/health"):
-                self.send_body(page, "text/html; charset=utf-8")
+            if self.path in ("/", "/index.html", "/controller", "/health", "/calibration"):
+                # read each time, so a changed page shows on reload without restarting the station
+                self.send_body((HERE / "web" / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/state":
                 self.send_body(json.dumps(link.state).encode(), "application/json")
             elif self.path == "/events":
@@ -513,7 +578,7 @@ def make_handler(link):
                 ok, why = link.flash()
                 self.send_body(json.dumps({"started": ok, "why": why}).encode(), "application/json")
                 return
-            if self.path != "/cmd":
+            if self.path not in ("/cmd", "/cal"):
                 self.send_body(b"not here", "text/plain", 404)
                 return
             n = int(self.headers.get("Content-Length") or 0)
@@ -521,6 +586,10 @@ def make_handler(link):
                 body = json.loads(self.rfile.read(n) or b"{}")
             except ValueError:
                 body = {}
+            if self.path == "/cal":
+                ok = isinstance(body, dict) and link.save_cal(body)
+                self.send_body(json.dumps({"saved": ok}).encode(), "application/json")
+                return
             ok = link.send(str(body.get("cmd", ""))[:120], quiet=bool(body.get("quiet")))
             self.send_body(json.dumps({"sent": ok}).encode(), "application/json")
 

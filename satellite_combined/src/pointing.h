@@ -29,6 +29,10 @@ typedef struct {
     float body_inertia, wheel_inertia;
     float wheel_limit;       // rad/s
     float dark_lux;
+    // Ratchet (the N20): a weak wheel on a sticky bearing. Unloading winds the wheel slowly right through to
+    // the far side instead of stopping at UNLOAD_STOP, so the next push has the whole range to kick with, and
+    // the search ratchets the same way instead of turning back. false: as before.
+    bool ratchet;
 } pointing_cfg_t;
 
 typedef enum { POINT_SEARCH, POINT_TURN, POINT_LOCKED, POINT_UNLOAD } point_state_t;
@@ -43,6 +47,7 @@ typedef struct {
     float bleed;
     float search_dir;
     float last_error_sign;
+    float unload_sign; // which side the wheel was on when unloading began
 } pointing_t;
 
 void pointing_init(pointing_t *p, const pointing_cfg_t *cfg);

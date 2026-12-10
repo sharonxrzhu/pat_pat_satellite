@@ -8,8 +8,8 @@
 // I2C0 (core 0): MPU-6050, ADS1115, rear BH1750, OLED, bottom compass (GY-271: body angle on the stand)
 #define PIN_SDA0 0
 #define PIN_SCL0 1
-// Pico ADC: battery divider, and each wing's load through its 10k guard. Only used with WING_ADC_ADS1115 0;
-// with the ADS1115 these pins are left alone and the same nets go to its A0/A1/A3 instead.
+// Pico ADC: each wing's load through its 10k guard (GP27/GP28), and the battery divider (GP26, only with
+// VBAT_INA219 0). With WING_ADC_ADS1115 1 these pins are left alone and the nets go to its A0/A1/A3 instead.
 #define PIN_ADC_BATTERY 26
 #define PIN_ADC_WING_RIGHT 27
 #define PIN_ADC_WING_LEFT 28
@@ -23,6 +23,10 @@
 #define PIN_EN 5
 #define PIN_NFT 6 // low means the driver found a fault
 #define PIN_MPU_INT 15 // wired, not used yet: the gyro is polled
+// LED_ON / BUZZER_ON_AT_START 0 (2026-12-10, Nina: off for this build): the status LED and the buzzer start switched
+// off. The Health page's switches (`part led on`, `part buzzer on`) still turn them on.
+#define LED_ON_AT_START 0
+#define BUZZER_ON_AT_START 0
 #define PIN_TOUCH 9    // [combined] Xinrong's TTP223 touch sensor OUT (used in ours/face.c)
 // Wing servos (MG90S): both on PWM slice 6, which the motor does not use. Their 5 V comes from the converter, not the Pico
 #define PIN_SERVO_RIGHT 12
@@ -94,7 +98,8 @@
 #define N20_RATED_RPM 720.0f  // output shaft, no load, at N20_RATED_V
 #define N20_START_V 1.2f      // below this the gearbox doesn't start turning (bench: 0.8 V sat still)
 #define N20_SPINUP_S 0.2f     // ASSUMED: time constant of the speed estimate (wheel + flywheel)
-#define POLE_PAIRS 7       // ASSUMED: 2204 with 14 poles. The startup alignment checks it
+#define N20_SUPPLY_V 0.0f     // > 0: the DRV8833 runs off a bench supply of this many volts, not the pack
+#define POLE_PAIRS 7      // ASSUMED: 2204 with 14 poles. The startup alignment checks it
 #define MOTOR_KV 260.0f    // listing value
 #define MOTOR_OHMS 5.0f    // ASSUMED: measure phase to phase with a multimeter, then divide by 2
 #define MOTOR_MAX_AMPS 2.0f
@@ -136,7 +141,7 @@
 // the low-battery cutoff, the refusal to run the motor on USB alone and the battery face.
 // VBAT_SENSE 0: not read at all (the tired face comes from use instead), as before the INA219.
 #define VBAT_SENSE 1
-// 1: the INA219 (ADDR_INA219, I2C0) reads it. 0: the 100k/22k divider on ADS1115 A0 (or GP26 on the Pico ADC).
+// 1: the INA219 (ADDR_INA219, I2C0) reads it. 0: the 100k/22k divider on GP26 (or ADS1115 A0 with WING_ADC_ADS1115 1).
 #define VBAT_INA219 1
 #define INA219_SHUNT_OHMS 0.1f // ASSUMED: the usual breakout's R100 shunt. Read yours; +/-3.2 A full scale with it
 // [combined] Tiredness while VBAT_SENSE is 0: 0 fresh .. 100 worn out
@@ -158,18 +163,34 @@
 
 // --- Satellite. ASSUMED: from the CAD and the simulator -------------------------------------------
 #define BODY_INERTIA 1.24e-3f
+#if WHEEL_N20
+// MEASURED 2026-12-09 (bench kicks, gyro): the body turns about 0.035 rad/s per rad/s of N20 wheel change, so the
+// wheel counts as 0.035 x the body. Value from the model fitted to those kicks (pointing tuning, n20 sim)
+#define WHEEL_INERTIA 3.5e-5f
+#else
 #define WHEEL_INERTIA 1.71e-4f
+#endif
 
 // --- Sun pointing. Tuned against the simulated plant, not hardware --------------------------------
 #define POINT_HZ 100
 #define KP_ANGLE 1.5f          // turn rate wanted per radian of error, 1/s
-#define KP_RATE 5.0f           // body acceleration wanted per rad/s of rate error, 1/s
 #define KI_RATE 2.0f           // 1/s^2
+#if WHEEL_N20
+// Tuned 2026-12-09 against a model fitted to the N20 bench kicks (sticky bearing, weak wheel): points in 90/90
+// model runs, 179/180 on models it was not tuned on. Old values pointed in 18/90
+#define KP_RATE 10.0f          // body acceleration wanted per rad/s of rate error, 1/s
+#define MAX_RATE 1.0f          // rad/s
+#define SEARCH_RATE 1.0f       // rad/s
+#define POINT_RATCHET 1        // unload by winding the wheel to the far side, then kick across (pointing.h)
+#else
+#define KP_RATE 5.0f           // body acceleration wanted per rad/s of rate error, 1/s
 #define MAX_RATE 0.6f          // rad/s
 #define SEARCH_RATE 0.4f       // rad/s
+#define POINT_RATCHET 0
+#endif
 #define LOCK_ENTER_DEG 1.5f    // close enough: stop correcting
 #define LOCK_LEAVE_DEG 3.0f    // drifted away: correct again
-#define BLEED_RATE 20.0f       // rad/s^2, top speed for slowing the wheel against bearing friction
+#define BLEED_RATE (WHEEL_N20 ? 40.0f : 20.0f) // rad/s^2, top speed for slowing the wheel against bearing friction
 #define DARK_LUX 80.0f         // ASSUMED: below this on every sensor there is no sun
 #define AUTO_POINT 0           // 1 starts pointing by itself at power-on, with no laptop attached
 
@@ -180,13 +201,13 @@
 // --- Solar wings ------------------------------------------------------------------------------------
 // Each wing's two cells are in series (inner + to outer -) across a 47 ohm load, so the dimmer cell sets the current
 // (about 2 V at most in full sun). The load's voltage is read through a 10k guard.
-// WING_ADC_ADS1115 1 (2026-12-08, ADS1115 back in): the ADS1115 on I2C0 reads them, right wing on A1, left wing on A3
-// (A0 is the battery divider), 16 bits with its own range picked per wing, down to 0.256 V full scale for dim light.
-// WING_ADC_ADS1115 0: the Pico ADC reads them instead, right wing GP27, left wing GP28 (GP26 the battery), 12 bits
-// over 3.3 V. Power is V squared over the load.
+// WING_ADC_ADS1115 0 (2026-12-08, Nina: no ADS1115 in the build): the Pico ADC reads them, right wing GP27, left
+// wing GP28, 12 bits over 3.3 V (about 0.8 mV a step, averaged over 32 samples).
+// WING_ADC_ADS1115 1: an ADS1115 on I2C0 (0x48) reads them instead, right on A1, left on A3, 16 bits with its range
+// picked per wing (down to 0.256 V full scale for dim light).
 // SOLAR_SENSE 0: the wing voltages are not read (both read as 0), the wings do not track, and `point` leaves them
 // where they are. `solar on|off` changes it until the next reset. `wing r|l <deg>` works either way.
-#define WING_ADC_ADS1115 1
+#define WING_ADC_ADS1115 0
 #define SOLAR_SENSE 1
 #define WING_LOAD_OHMS 47.0f
 #define SERVO_HZ 50

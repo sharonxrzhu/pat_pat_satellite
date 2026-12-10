@@ -88,9 +88,17 @@ static bool light_read(uint8_t addr, volatile float *lux) {
 }
 
 static void lights_tick(void) {
-    if (m.light_tick == 0 && !(motor.left_ok = light_read(ADDR_BH_FRONT_LEFT, &motor.lux_left))) motor.light_errors[0]++;
-    if (m.light_tick == BH_PERIOD_TICKS / 2 && !(motor.right_ok = light_read(ADDR_BH_FRONT_RIGHT, &motor.lux_right)))
-        motor.light_errors[1]++;
+    float lux;
+    if (!part_on[PART_LEFT]) motor.lux_left = 0.0f; // switched off: not read
+    if (!part_on[PART_RIGHT]) motor.lux_right = 0.0f;
+    if (m.light_tick == 0 && part_on[PART_LEFT]) {
+        if ((motor.left_ok = light_read(ADDR_BH_FRONT_LEFT, &lux))) motor.lux_left = lux * light_gain[0];
+        else motor.light_errors[0]++;
+    }
+    if (m.light_tick == BH_PERIOD_TICKS / 2 && part_on[PART_RIGHT]) {
+        if ((motor.right_ok = light_read(ADDR_BH_FRONT_RIGHT, &lux))) motor.lux_right = lux * light_gain[1];
+        else motor.light_errors[1]++;
+    }
     if (++m.light_tick >= BH_PERIOD_TICKS) m.light_tick = 0;
 }
 

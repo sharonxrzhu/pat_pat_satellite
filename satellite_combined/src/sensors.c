@@ -21,6 +21,8 @@
 #define MPU_CONFIG 0x1A
 #define MPU_GYRO_CONFIG 0x1B
 #define MPU_GYRO_ZOUT_H 0x47
+#define MPU_ACCEL_XOUT_H 0x3B // accel X Y Z, temp, gyro X Y Z: 14 bytes
+#define MPU_LSB_PER_G 16384.0f // at +/- 2 g, the power-on range
 #define MPU_PWR_MGMT_1 0x6B
 #define MPU_LSB_PER_DPS 131.0f // at +/- 250 deg/s
 
@@ -97,6 +99,10 @@
 #define BH_LUX_PER_COUNT (1.0f / 1.2f)
 
 sensors_t sensors;
+float light_gain[3] = {1.0f, 1.0f, 1.0f};
+float gyro_scale = GYRO_SCALE;
+volatile bool part_on[PART_COUNT] = {true, true, true, true, true, true, true, LED_ON_AT_START, BUZZER_ON_AT_START};
+const char *const part_names[PART_COUNT] = {"left", "right", "rear", "battery", "wheel", "wings", "oled", "led", "buzzer"};
 
 // The SDK's timeout covers the whole transfer, not each byte. A 129-byte OLED page takes 2.9 ms at 400 kHz, so a
 // flat 2 ms cut every page off part-way (stray bytes on the screen: a dotted line). Allow twice the wire time.
@@ -177,6 +183,19 @@ static bool read_raw_gyro(float *dps) {
     return true;
 }
 
+void sensors_read_imu(void) {
+    uint8_t reg = MPU_ACCEL_XOUT_H, b[14];
+    sensors.imu_ok = i2c_write_timeout_us(I2C_BUS, ADDR_MPU, &reg, 1, true, TIMEOUT_US) == 1 &&
+                     i2c_read_timeout_us(I2C_BUS, ADDR_MPU, b, 14, false, TIMEOUT_US) == 14;
+    if (!sensors.imu_ok) return;
+    int16_t v[7];
+    for (int i = 0; i < 7; i++) v[i] = (int16_t)((b[2 * i] << 8) | b[2 * i + 1]);
+    for (int i = 0; i < 3; i++) sensors.accel[i] = (float)v[i] / MPU_LSB_PER_G;
+    sensors.imu_temp = (float)v[3] / 340.0f + 36.53f; // MPU-6050 datasheet formula
+    sensors.gyro_xy[0] = (float)v[4] / MPU_LSB_PER_DPS;
+    sensors.gyro_xy[1] = (float)v[5] / MPU_LSB_PER_DPS;
+}
+
 void sensors_calibrate_gyro(void) {
     float sum = 0.0f, dps;
     int n = 0;
@@ -211,15 +230,19 @@ void sensors_read_gyro(void) {
     }
     sensors.gyro_ok = read_raw_gyro(&dps);
     bad_reads = sensors.gyro_ok ? 0 : bad_reads + 1;
-    if (sensors.gyro_ok) sensors.gyro = (dps * DEG_TO_RAD - sensors.gyro_bias) * GYRO_SCALE; // bias is raw, so scale after
+    if (sensors.gyro_ok) sensors.gyro = (dps * DEG_TO_RAD - sensors.gyro_bias) * gyro_scale; // bias is raw, so scale after
 }
 
 void sensors_read_rear(void) {
     uint8_t b[2];
+    if (!part_on[PART_REAR]) { // switched off: not read
+        sensors.lux_rear = 0.0f;
+        return;
+    }
     sensors.rear_ok = i2c_read_timeout_us(I2C_BUS, ADDR_BH_REAR, b, 2, false, TIMEOUT_US) == 2;
     if (sensors.rear_ok) {
         sensors.rear_raw = (uint16_t)((b[0] << 8) | b[1]);
-        sensors.lux_rear = (float)sensors.rear_raw * BH_LUX_PER_COUNT;
+        sensors.lux_rear = (float)sensors.rear_raw * BH_LUX_PER_COUNT * light_gain[2];
     } else {
         sensors.rear_errors++;
     }
@@ -462,7 +485,7 @@ static void ina_read(void) {
 static void battery_step(bool now) {
 #if VBAT_SENSE && VBAT_INA219
     static unsigned n;
-    if (now || n++ % 10 == 0) ina_read();
+    if (part_on[PART_BATTERY] && (now || n++ % 10 == 0)) ina_read();
 #else
     (void)now;
 #endif

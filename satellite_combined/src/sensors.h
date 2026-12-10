@@ -25,6 +25,11 @@ typedef struct {
     uint8_t body_addr;
     float gyro;      // rad/s, bias removed, not yet signed for the satellite
     float gyro_bias; // rad/s
+    // The rest of the MPU-6050, read at 10 Hz for the ground station's charts (the control loop only uses gyro Z)
+    bool imu_ok;
+    float accel[3];   // g, X Y Z in the chip's axes (+/-2 g range)
+    float gyro_xy[2]; // deg/s, X and Y, bias not removed
+    float imu_temp;   // deg C, the chip's own sensor
     float lux_rear;
     float vbat;
     float ibat;            // amps out of the pack (INA219), + = discharging
@@ -40,6 +45,16 @@ typedef struct {
 } sensors_t;
 
 extern sensors_t sensors;
+// Calibration that the ground station's Calibration tab sets (`set gain_left` ...) and sends back on each connect.
+// light_gain: front left, front right, rear; each sensor's lux is multiplied by it so all three read alike.
+void sensors_read_imu(void); // accelerometer, gyro X/Y and temperature: 10 Hz is plenty
+extern float light_gain[3];
+// Parts switched on and off from the ground station's Health page (`part <name> on|off`), all on at power-on.
+// A part that is off is not read (its reading is 0) or not driven; the station resends the switches on connect.
+enum { PART_LEFT, PART_RIGHT, PART_REAR, PART_BATTERY, PART_WHEEL, PART_WINGS, PART_OLED, PART_LED, PART_BUZZER, PART_COUNT };
+extern volatile bool part_on[PART_COUNT];
+extern const char *const part_names[PART_COUNT];
+extern float gyro_scale; // starts at GYRO_SCALE (config.h); `turncal` measures it
 
 void sensors_init(void);
 void sensors_calibrate_gyro(void); // keep the satellite still for this second

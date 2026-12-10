@@ -13,6 +13,8 @@
 #define UNLOAD_START 0.95f // of the wheel limit: the wheel has no room left
 #define UNLOAD_STOP 0.4f   // of the wheel limit: enough room to steer again
 #define MAX_PUSH 8.0f    // rad/s^2, the most the rate loop's memory can hold
+static float signf(float v);
+#define RATCHET_TO 0.9f  // of the wheel limit, on the far side: where a ratchet unload winds the wheel to
 
 sun_t sun_estimate(float left, float right, float rear, float dark_lux) {
     sun_t s = {SUN_NONE, 0.0f};
@@ -43,6 +45,20 @@ void pointing_reset(pointing_t *p, float wheel_speed) {
     p->search_dir = 1.0f;
     p->last_error_sign = 1.0f;
     p->bleed = BLEED_START;
+    p->unload_sign = 1.0f;
+}
+
+// Where unloading takes the wheel: down to UNLOAD_STOP, or with the ratchet across to the far side
+static bool unloaded(const pointing_t *p) {
+    const pointing_cfg_t *c = &p->cfg;
+    if (c->ratchet) return p->wheel_cmd * p->unload_sign <= -RATCHET_TO * c->wheel_limit;
+    return fabsf(p->wheel_cmd) <= UNLOAD_STOP * c->wheel_limit;
+}
+
+static void start_unload(pointing_t *p) {
+    p->state = POINT_UNLOAD;
+    p->unload_sign = signf(p->wheel_cmd);
+    p->rate_cmd = 0.0f;
 }
 
 static float signf(float v) {
@@ -54,8 +70,7 @@ static float choose_rate(pointing_t *p) {
     const pointing_cfg_t *c = &p->cfg;
     float size = fabsf(p->sun.error);
 
-    float wheel = fabsf(p->wheel_cmd);
-    if (p->state == POINT_UNLOAD && wheel > UNLOAD_STOP * c->wheel_limit) return 0.0f;
+    if (p->state == POINT_UNLOAD && !unloaded(p)) return 0.0f;
 
     if (p->sun.view == SUN_AHEAD) {
         p->last_error_sign = signf(p->sun.error);
@@ -72,7 +87,8 @@ static float choose_rate(pointing_t *p) {
     if (p->sun.view == SUN_BEHIND) p->search_dir = signf(p->sun.error);
 
     // Bearing drag eats wheel speed all the time the body turns. When the wheel runs out, go back the
-    // other way, which winds it down again.
+    // other way, which winds it down again. The ratchet unloads instead (pointing_step) and keeps going.
+    if (c->ratchet) return p->search_dir * c->search_rate;
     if (p->wheel_cmd > 0.9f * c->wheel_limit) p->search_dir = 1.0f;
     if (p->wheel_cmd < -0.9f * c->wheel_limit) p->search_dir = -1.0f;
     return p->search_dir * c->search_rate;
@@ -86,7 +102,8 @@ static void bleed_wheel(pointing_t *p, float gyro, float dt) {
     if (fabsf(gyro) > STUCK_RATE) p->bleed = p->bleed * 0.9f > BLEED_MIN ? p->bleed * 0.9f : BLEED_MIN;
     else p->bleed = clampf(p->bleed + BLEED_GROW * dt, 0.0f, p->cfg.bleed_rate);
     float step = p->bleed * dt;
-    p->wheel_cmd -= clampf(p->wheel_cmd, -step, step);
+    float to = p->state == POINT_UNLOAD && p->cfg.ratchet ? -p->unload_sign * RATCHET_TO * p->cfg.wheel_limit : 0.0f;
+    p->wheel_cmd -= clampf(p->wheel_cmd - to, -step, step);
 }
 
 float pointing_step(pointing_t *p, float left, float right, float rear, float gyro, float dt) {
@@ -94,10 +111,8 @@ float pointing_step(pointing_t *p, float left, float right, float rear, float gy
     p->sun = sun_estimate(left, right, rear, c->dark_lux);
     p->rate_cmd = choose_rate(p);
 
-    if (p->state == POINT_TURN && fabsf(p->wheel_cmd) > UNLOAD_START * c->wheel_limit) {
-        p->state = POINT_UNLOAD;
-        p->rate_cmd = 0.0f;
-    }
+    bool may_unload = p->state == POINT_TURN || (c->ratchet && p->state == POINT_SEARCH);
+    if (may_unload && fabsf(p->wheel_cmd) > UNLOAD_START * c->wheel_limit) start_unload(p);
 
     if (p->state == POINT_LOCKED || p->state == POINT_UNLOAD) {
         bleed_wheel(p, gyro, dt);

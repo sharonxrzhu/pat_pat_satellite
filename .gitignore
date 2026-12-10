@@ -8,3 +8,5 @@ external/
 build-test/
 ground/logs/
 ground/body_cal.txt
+ground/parts.json
+ground/calibration.json
