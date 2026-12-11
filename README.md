@@ -11,6 +11,8 @@ exactly as before. Satellite, face, protocol and safety logic are unchanged.
 X15 controller --Bluetooth--> remote Pico 2 W --Wi-Fi UDP--> satellite Pico 2 W (+ face)
 ```
 
+Report website: https://github.com/ashee-b-bansaal/pat-pat-satellite-report.git
+
 | Controller | Command |
 |---|---|
 | Left stick left / right (or LT / RT) | turn, speed proportional |
