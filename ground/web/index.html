@@ -166,6 +166,11 @@
                    border: 1px solid #000; background: #fff; transition: left .12s; }
   .switch[aria-checked=true] { background: var(--green); }
   .switch[aria-checked=true]::after { left: 37px; }
+  .sunwrap { display: grid; grid-template-columns: 560px 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 1100px) { .sunwrap { grid-template-columns: 1fr; } }
+  #dashArc { width: 100%; max-width: 760px; height: auto; display: block; margin: 0 auto; background: #fff; }
+  #sunArc { width: 100%; max-width: 560px; height: auto; border: 1px solid #000; cursor: crosshair; background: #fff; }
+  .steps { padding-left: 18px; } .steps li { margin-bottom: 8px; }
   .partsw { display: flex; gap: 14px; justify-content: flex-end; margin: 6px 0 -2px; font: 12px var(--sans); }
   .partsw label { display: flex; align-items: center; gap: 6px; }
   .switch.small { width: 40px; height: 20px; border-radius: 10px; }
@@ -276,8 +281,13 @@
     </div>
 
     <div class="grid">
+      <div class="card c12"><h3><span>Where the light is, seen from above</span></h3>
+        <canvas id="dashArc" width="760" height="330" aria-label="The satellite from above, with the light's angle on an arc"></canvas>
+        <p class="caption" id="dashArcNote">&nbsp;</p></div>
       <div class="card stat c3"><p class="label"><span>Sun error</span></p><span class="num" id="cSun">–</span><span class="unit">°</span>
-        <p class="caption">How far the front is from the light</p></div>
+        <p class="caption">The firmware's: what it steers on (about ±45° at most)</p></div>
+      <div class="card stat c3"><p class="label"><span>Light angle</span></p><span class="num" id="cLight">–</span><span class="unit" id="cLightUnit">°</span>
+        <p class="caption" id="cLightNote">From the flashlight calibration</p></div>
       <div class="card stat c3"><p class="label"><span>Wheel</span></p><span class="num" id="cWheel">–</span><span class="unit">rpm</span>
         <p class="caption" id="cCmd">Asked for –</p></div>
       <div class="card stat c3"><p class="label"><span>Body on the stand</span></p><span class="num" id="cBody">–</span><span class="unit">°</span>
@@ -465,6 +475,46 @@
         Stop the motor first: these refuse while it runs.</p>
     </div>
     <div class="grid">
+      <div class="card c12">
+        <h3><span>Where is the light? Front sensors, calibrated with a flashlight</span></h3>
+        <div class="sunwrap">
+          <div>
+            <canvas id="sunArc" width="560" height="330" aria-label="Arc: what each front sensor can see and where the light is"></canvas>
+            <div class="legend" style="margin-top:6px">
+              <span><i style="background:var(--data-1)"></i>Front left sees</span><span><i style="background:var(--data-3)"></i>Front right sees</span>
+              <span><i style="background:#000"></i>Light, fitted angle</span><span><i style="background:var(--data-7)"></i>Firmware's sun error</span>
+              <span><i style="background:var(--data-8)"></i>Recorded points</span>
+            </div>
+          </div>
+          <div>
+            <p class="caption" style="margin-top:0">Seen from above, front up; + is to the left (anticlockwise). How it works: with
+              the room subtracted, (left − right) / (left + right) depends only on where the light is, not how bright or far
+              it is. Flashlight readings at known angles give the ratio at each angle (the median of the readings there, so
+              near and far ones even out); a smooth curve through them turns any reading back into an angle. Past the
+              last recorded angle, a fitted model of each sensor's tilt and cone carries on.</p>
+            <ol class="caption steps">
+              <li><b>Room:</b> flashlight off, hold still. <button class="btn" id="sunRoomGo" onclick="sunRoom()">Measure the room (2 s)</button>
+                <span id="sunRoomSay"></span></li>
+              <li><b>Flashlight:</b> point it at the satellite from a known angle (any distance, same height as the
+                sensors). <b>Click the arc</b> where it is, or type it: <input id="sunAng" class="field" type="number" step="5" value="0" style="width:70px"> °
+                <button class="btn primary" id="sunPtGo" onclick="sunPoint()">Add a reading (1.5 s)</button>
+                <button class="btn" onclick="sunUndo()">Undo last</button></li>
+              <li>At each angle add 2–4 readings: close, far and in between. Then the next angle, every 15° from −60 to
+                +60 (both sides). The spread column shows how much distance still moves the reading. Then <button class="btn" onclick="sunSave()">Save the fit</button>
+                <button class="btn" onclick="sunClear()">Start over</button></li>
+            </ol>
+            <div class="readouts">
+              <div><b id="sunNow">–</b><span>light now, ° (fitted)</span></div>
+              <div><b id="sunFw">–</b><span>firmware sun error, °</span></div>
+              <div><b id="sunRange">–</b><span>both see it, from … to °</span></div>
+              <div><b id="sunFitErr">–</b><span>readings off, ° RMS</span></div>
+            </div>
+            <div class="ctlsay" id="sunSay">Measure the room first.</div>
+            <table style="margin-top:8px"><thead><tr><th>Angle</th><th>Readings</th><th>L+R over room</th><th>Ratio (median)</th><th>Reads back as</th><th>Near/far spread</th><th></th></tr></thead>
+              <tbody id="sunPts"></tbody></table>
+          </div>
+        </div>
+      </div>
       <div class="card c6">
         <h3><span>Light sensors: make all three read alike</span></h3>
         <p class="caption" style="margin-top:0">Put the same light on all three: a sheet of white paper laid over them under a
@@ -611,7 +661,7 @@ function out(text, cls) {
 // --- charts: the last 60 s, colours from the data tokens
 const WINDOW = 60000;
 const charts = [
-  {series: [['Sun error °', '--data-1', t => t.sun], ['Turning °/s', '--data-8', t => t.gyro * 57.2958]]},
+  {series: [['Light angle ° (calibrated)', '--data-4', t => t.light == null ? NaN : t.light], ['Sun error °', '--data-1', t => t.sun], ['Turning °/s', '--data-8', t => t.gyro * 57.2958]]},
   {series: [['Wheel rpm', '--data-4', t => t.wheel], ['Asked rpm', '--data-7', t => t.cmd]]},
   {series: [['Front left lux', '--data-1', t => t.lux[0]], ['Front right lux', '--data-3', t => t.lux[1]], ['Rear lux', '--data-7', t => t.lux[2]]]},
   {series: [['Right wing µW', '--data-8', t => t.wing_uw[0]], ['Left wing µW', '--data-2', t => t.wing_uw[1]]]},
@@ -831,6 +881,7 @@ function route() {
   document.querySelectorAll('.menubar nav a').forEach(a => a.classList.toggle('on', a.dataset.page === page));
   if (page !== 'ctl' && ctl.on) ctlSet(false); // leaving the controller lets go of the satellite
   if (page === 'health') renderHealth();
+  if (page === 'cal') sunDraw();
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
@@ -863,7 +914,7 @@ function calTele(t) {
   $('calSignSay').textContent = Math.abs(dps) > 5 ? (dps > 0 ? 'Gyro reads + (anticlockwise if you are turning it that way).' : 'Gyro reads − (clockwise if you are turning it that way).')
     : t.lux[0] > 3 * Math.max(t.lux[1], 20) ? `Front left is brightest: sun error ${t.sun >= 0 ? '+ (right)' : '− (flip SUN_SIGN)'}.`
     : t.lux[1] > 3 * Math.max(t.lux[0], 20) ? 'Front right is brightest: for this check shine on front left.' : 'Turn it, or shine a torch on front left.';
-  calServoShow();
+  calServoShow(); sunTele(t);
   if (cal.light) cal.light.samples.push(t.lux.slice());
   cal.lastLux = t.lux; cal.seen = t.seen;
   calLightRows();
@@ -967,6 +1018,322 @@ function calServoReset() {
   calSave({[`servo_${k}_center`]: 1500, [`servo_${k}_scale`]: 10, [`servo_${k}_sign`]: k === 'l' ? -1 : 1});
   $('calSvSay').textContent = 'Back to the config.h numbers, and saved.';
 }
+
+// --- where is the light: two canted front sensors, ratio method, fitted with flashlight points
+// Model: each sensor reads room + gain * max(0, cos(angle to its normal))^n. Normals at phi0 +/- alpha
+// (+ = left). With the room taken off, rho = (L - R) / (L + R) depends only on the light's angle.
+const DEG = Math.PI / 180;
+const sun = {room: null, pts: [], model: null, curve: null, sm: null, samples: null, lastRaw: null};
+function sunRaw(t) { // lux before the light gains, front left and right
+  const g = cal.gain || [1, 1, 1];
+  return [t.lux[0] / (g[0] || 1), t.lux[1] / (g[1] || 1)];
+}
+function sunPredict(phi, m) { // phi in degrees -> rho, or NaN when neither sees it
+  const a = Math.max(0, Math.cos((phi - m.phi0 - m.alpha) * DEG)) ** m.n;
+  const b = m.k * Math.max(0, Math.cos((phi - m.phi0 + m.alpha) * DEG)) ** m.n;
+  return a + b > 1e-9 ? (a - b) / (a + b) : NaN;
+}
+function median(a) { const s = [...a].sort((x, y) => x - y), n = s.length; return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : NaN; }
+function sunModelAngle(rho, m) { // the cos model turned around: the angle whose ratio is nearest
+  let best = 0, bestE = Infinity;
+  for (let phi = -90; phi <= 90; phi += 0.25) { const e = Math.abs(sunPredict(phi, m) - rho); if (e < bestE - 1e-9) { bestE = e; best = phi; } }
+  return best;
+}
+function sunPast(rho, m) { // beyond the edge where one sensor sees nothing: only "that far or further" is known
+  const e = sunEdge(m), hi = sunPredict(e.hi - 1, m), lo = sunPredict(e.lo + 1, m);
+  return rho >= hi ? e.hi : rho <= lo ? e.lo : null;
+}
+function sunEdge(m) { // where one sensor goes dark: both see the light between lo and hi
+  return {lo: Math.max(-90, m.phi0 + m.alpha - 90), hi: Math.min(90, m.phi0 - m.alpha + 90)};
+}
+function sunRho(l, r) { const s = l + r; return s > 1e-6 ? (l - r) / s : NaN; }
+function sunGroups() { // the readings at each angle together, with their median ratio
+  const G = new Map();
+  for (const p of sun.pts) if (isFinite(p.rho)) { if (!G.has(p.ang)) G.set(p.ang, []); G.get(p.ang).push(p); }
+  return [...G.entries()].sort((a, b) => a[0] - b[0]).map(([ang, list]) => ({ang, list, rho: median(list.map(p => p.rho))}));
+}
+// The calibration curve: through the median ratio at every recorded angle, smooth in between. The ratio has to
+// rise with the angle; where noise says otherwise neighbours are pooled (isotonic regression). Then a monotone
+// cubic (Fritsch-Carlson) gives angle from ratio, so the reading slides smoothly instead of jumping between points.
+function sunBuildCurve(G) {
+  const S = [];
+  for (const g of G) {
+    S.push({rho: g.rho, ang: g.ang, w: g.list.length});
+    while (S.length > 1 && S[S.length - 2].rho >= S[S.length - 1].rho - 1e-4) {
+      const b = S.pop(), a = S.pop(), w = a.w + b.w;
+      S.push({rho: (a.rho * a.w + b.rho * b.w) / w, ang: (a.ang * a.w + b.ang * b.w) / w, w});
+    }
+  }
+  if (S.length < 2) return null;
+  const x = S.map(s => s.rho), y = S.map(s => s.ang), n = x.length, d = [], t = new Array(n);
+  for (let i = 0; i < n - 1; i++) d.push((y[i + 1] - y[i]) / (x[i + 1] - x[i]));
+  t[0] = d[0]; t[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) t[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+  for (let i = 0; i < n - 1; i++) {
+    if (d[i] === 0) { t[i] = t[i + 1] = 0; continue; }
+    const a = t[i] / d[i], b = t[i + 1] / d[i], s = a * a + b * b;
+    if (s > 9) { const k = 3 / Math.sqrt(s); t[i] = k * a * d[i]; t[i + 1] = k * b * d[i]; }
+  }
+  return {x, y, t};
+}
+function sunCurveAt(c, rho) {
+  let i = 0; while (i < c.x.length - 2 && rho > c.x[i + 1]) i++;
+  const h = c.x[i + 1] - c.x[i], s = (rho - c.x[i]) / h, s2 = s * s, s3 = s2 * s;
+  return (2 * s3 - 3 * s2 + 1) * c.y[i] + (s3 - 2 * s2 + s) * h * c.t[i] + (-2 * s3 + 3 * s2) * c.y[i + 1] + (s3 - s2) * h * c.t[i + 1];
+}
+const SUN_DARK = 0.99; // |ratio| this close to 1: one sensor reads only the room
+function sunAngle(rho) { // -> {phi, past} or null when nothing is calibrated
+  const c = sun.curve, m = sun.model;
+  if (!isFinite(rho)) return null;
+  if (!c) return m ? {phi: sunModelAngle(rho, m), past: sunPast(rho, m)} : null;
+  const n = c.x.length;
+  // one sensor sees nothing: the light is at least as far out as the last angle where both still saw it
+  if (Math.abs(rho) >= SUN_DARK) {
+    const seen = c.x.map((x, i) => [x, c.y[i]]).filter(([x]) => Math.abs(x) < SUN_DARK && Math.sign(x) === Math.sign(rho));
+    const p = seen.length ? (rho > 0 ? seen[seen.length - 1][1] : seen[0][1]) : (rho > 0 ? c.y[n - 1] : c.y[0]);
+    return {phi: p, past: p};
+  }
+  if (rho >= c.x[0] && rho <= c.x[n - 1]) return {phi: sunCurveAt(c, rho), past: null};
+  // past the outermost recorded angle: the model carries on from there, shifted to meet the curve
+  const end = rho > c.x[n - 1] ? n - 1 : 0, dir = end ? 1 : -1;
+  if (!m) return {phi: c.y[end], past: c.y[end]};
+  const past = sunPast(rho, m);
+  if (past != null) { const p = dir > 0 ? Math.max(past, c.y[end]) : Math.min(past, c.y[end]); return {phi: p, past: p}; }
+  const phi = c.y[end] + sunModelAngle(rho, m) - sunModelAngle(c.x[end], m);
+  return {phi: Math.max(-90, Math.min(90, dir > 0 ? Math.max(phi, c.y[end]) : Math.min(phi, c.y[end]))), past: null};
+}
+function sunFitModel(P) { // the cos model, on one median ratio per angle: gives the sensor views and edges
+  const full = P.length >= 4;
+  let best = null;
+  const err = m => { let e = 0; for (const p of P) { const r = sunPredict(p.ang, m); e += isFinite(r) ? (r - p.rho) ** 2 : 4; } return e; };
+  const alphas = []; for (let a = 5; a <= 85; a += 2.5) alphas.push(a);
+  const ns = full ? [0.6, 0.8, 1, 1.2, 1.5, 2, 2.5, 3] : [1];
+  const ks = []; for (let i = 0; i <= 30; i++) ks.push(Math.exp(Math.log(0.25) + i / 30 * Math.log(16)));
+  const phis = full ? [-15, -12, -9, -6, -4, -2, 0, 2, 4, 6, 9, 12, 15] : [0];
+  for (const alpha of alphas) for (const n of ns) for (const k of ks) for (const phi0 of phis) {
+    const m = {alpha, n, k, phi0}, e = err(m);
+    if (!best || e < best.e) best = {e, m};
+  }
+  let m = best.m;
+  for (const step of [1, 0.4, 0.15]) for (let it = 0; it < 40; it++) {
+    let moved = false;
+    for (const [key, d] of [['alpha', step], ['k', step * 0.02], ['n', full ? step * 0.1 : 0], ['phi0', full ? step : 0]]) {
+      if (!d) continue;
+      for (const s of [-1, 1]) {
+        const t = {...m, [key]: m[key] + s * d};
+        if (t.alpha < 2 || t.alpha > 88 || t.k <= 0.05 || t.n <= 0.2) continue;
+        const e = err(t); if (e < best.e - 1e-12) { best = {e, m: t}; m = t; moved = true; }
+      }
+    }
+    if (!moved) break;
+  }
+  return m;
+}
+function sunFit() {
+  const G = sunGroups();
+  sun.model = G.length >= 2 ? sunFitModel(G.map(g => ({ang: g.ang, rho: g.rho}))) : null;
+  sun.curve = G.length >= 2 ? sunBuildCurve(G) : null;
+  // read every reading back through the curve: near and far readings at one angle show how much distance matters
+  let se = 0, n = 0;
+  for (const g of G) for (const p of g.list) {
+    const a = sunAngle(p.rho); p.fit = a ? a.phi : null; p.past = !!(a && a.past != null);
+    if (a && !p.past) { se += (a.phi - p.ang) ** 2; n++; }
+  }
+  sun.rms = n ? Math.sqrt(se / n) : NaN;
+}
+function sunRoom() {
+  if (!connected) { $('sunRoomSay').textContent = 'Not connected.'; return; }
+  sun.samples = []; $('sunRoomGo').disabled = true; $('sunRoomSay').textContent = 'Measuring…';
+  setTimeout(() => {
+    const S = sun.samples; sun.samples = null; $('sunRoomGo').disabled = false;
+    if (S.length < 4) { $('sunRoomSay').textContent = 'Too few readings: connected?'; return; }
+    sun.room = [median(S.map(s => s[0])), median(S.map(s => s[1]))];
+    $('sunRoomSay').textContent = `room ${f(sun.room[0])} / ${f(sun.room[1])} lux`;
+    $('sunSay').textContent = 'Now the flashlight: click the arc where it is, then Add a reading.';
+  }, 2000);
+}
+function sunPoint() {
+  if (!sun.room) { $('sunSay').textContent = 'Measure the room first (flashlight off).'; return; }
+  const ang = +val('sunAng');
+  if (!isFinite(ang) || Math.abs(ang) > 90) { $('sunSay').textContent = 'Angle from −90 to +90.'; return; }
+  sun.samples = []; $('sunPtGo').disabled = true; $('sunSay').textContent = `Recording at ${ang}°… hold it still.`;
+  setTimeout(() => {
+    const S = sun.samples; sun.samples = null; $('sunPtGo').disabled = false;
+    if (S.length < 3) { $('sunSay').textContent = 'Too few readings: connected?'; return; }
+    const l = Math.max(0, median(S.map(s => s[0])) - sun.room[0]), r = Math.max(0, median(S.map(s => s[1])) - sun.room[1]);
+    if (l + r < 10) { $('sunSay').textContent = `Hardly any flashlight seen (${f(l + r)} lux over the room): closer, or aim it at the sensors.`; return; }
+    sun.pts.push({ang, l, r, rho: sunRho(l, r)});
+    sunFit(); sunTable();
+    const k = sun.pts.filter(p => p.ang === ang).length, G = sunGroups().length;
+    $('sunSay').textContent = `${k} reading${k > 1 ? 's' : ''} at ${ang}°, ${G} angle${G > 1 ? 's' : ''} so far. ` +
+      (k < 3 ? 'Add another at this angle from a different distance.' : 'Enough here: move on to the next angle.');
+  }, 1500);
+}
+function sunDrop(ang) { sun.pts = sun.pts.filter(p => p.ang !== ang); sunFit(); sunTable(); }
+function sunUndo() { sun.pts.pop(); sunFit(); sunTable(); $('sunSay').textContent = 'Removed the last reading.'; }
+function sunTable() {
+  $('sunPts').innerHTML = sunGroups().map(g => {
+    const ok = g.list.filter(p => p.fit != null && !p.past).map(p => p.fit), bright = g.list.map(p => p.l + p.r);
+    const spread = ok.length > 1 ? Math.max(...ok) - Math.min(...ok) : null;
+    return `<tr><td>${g.ang}°</td><td>${g.list.length}</td><td>${f(Math.min(...bright))}–${f(Math.max(...bright))}</td><td>${f(g.rho, 3)}</td>
+      <td>${ok.length ? f(mean(ok), 1) + '°' : 'past edge'}</td><td>${spread == null ? '–' : '±' + f(spread / 2, 1) + '°'}</td>
+      <td><button class="btn" onclick="sunDrop(${g.ang})">×</button></td></tr>`;
+  }).join('');
+  const m = sun.model;
+  $('sunRange').textContent = m ? `${f(sunEdge(m).lo, 0)} … ${f(sunEdge(m).hi, 0)}` : '–';
+  $('sunFitErr').textContent = isFinite(sun.rms) ? f(sun.rms, 1) : '–';
+}
+function sunSave() {
+  if (!sun.curve) { $('sunSay').textContent = 'Nothing fitted yet: readings at two angles at least.'; return; }
+  calSave({light_model: {...sun.model, room: sun.room, rms: sun.rms,
+    points: sun.pts.map(({ang, l, r}) => ({ang, l: +l.toFixed(1), r: +r.toFixed(1)}))}});
+  const m = sun.model;
+  $('sunSay').textContent = `Saved ${sun.pts.length} readings at ${sunGroups().length} angles. Sensors tilted ±${f(m.alpha, 1)}° (skew ${f(m.phi0, 1)}°), right/left gain ${f(m.k, 2)}.`;
+}
+function sunClear() { sun.pts = []; sun.model = null; sun.curve = null; sunTable(); $('sunSay').textContent = 'Cleared. Measure the room, then readings.'; }
+function sunLoad() { // the last saved readings, so the arc works straight away
+  fetch('/cal').then(r => r.json()).then(c => {
+    const m = c.light_model; if (!m || sun.pts.length) return;
+    sun.room = m.room || null;
+    sun.pts = (m.points || []).map(p => ({...p, rho: sunRho(p.l, p.r)}));
+    sunFit(); sunTable();
+    $('sunSay').textContent = `Using the saved calibration (${sun.pts.length} readings). The room may have changed: measure it again.`;
+    if (sun.room) $('sunRoomSay').textContent = `room ${f(sun.room[0])} / ${f(sun.room[1])} lux (saved)`;
+  }).catch(() => {});
+}
+const SUN_SMOOTH = 0.3; // of each new reading taken in, at 5 Hz: about 0.6 s to settle
+function sunDash(t) { // the Dashboard's Light angle card
+  const calibrated = sun.room && (sun.curve || sun.model);
+  $('cLight').textContent = !calibrated ? '–' : t.light == null ? 'none' : (sun.live.past != null ? '≥' : '') + f(Math.abs(t.light), 0);
+  $('cLightUnit').textContent = calibrated && t.light != null ? (t.light > 0 ? '° left' : t.light < 0 ? '° right' : '°') : '';
+  $('cLightNote').textContent = !calibrated ? 'Not calibrated: Calibration tab, flashlight card' : t.light == null ? 'No light above the room'
+    : sun.live.past != null ? 'Past where both front sensors see it' : 'From the flashlight calibration, −90 to +90';
+}
+function dashArc(t) { // the Dashboard picture: the satellite, green left and orange right, the sun on an arc
+  const cv = $('dashArc'); if (!cv || $('pgDash') && $('pgDash').hidden) return;
+  const g = cv.getContext('2d'), W = cv.width, Hh = cv.height, cx = W / 2, cy = Hh - 45, R = Math.min(W / 2 - 70, Hh - 100);
+  g.clearRect(0, 0, W, Hh);
+  // the arc, ticks every 15 degrees, labels every 30
+  g.strokeStyle = '#000'; g.lineWidth = 2; g.beginPath();
+  for (let p = -90; p <= 90; p += 1) { const [x, y] = sunXY(p, R, cx, cy); p === -90 ? g.moveTo(x, y) : g.lineTo(x, y); }
+  g.stroke();
+  g.fillStyle = '#000'; g.font = '13px ' + css('--sans'); g.textAlign = 'center';
+  for (let p = -90; p <= 90; p += 15) {
+    const big = p % 30 === 0, [x1, y1] = sunXY(p, R - (big ? 8 : 5), cx, cy), [x2, y2] = sunXY(p, R + (big ? 8 : 5), cx, cy);
+    g.lineWidth = big ? 2 : 1; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+    if (big) { const [tx, ty] = sunXY(p, R + 40, cx, cy); g.fillText((p > 0 ? '+' : '') + p + '°', tx, ty + 5); }
+  }
+  // the satellite: a square, front up, green on its left, orange on its right
+  const S = 70, x0 = cx - S / 2, y0 = cy - S / 2, band = 14;
+  g.fillStyle = '#fff'; g.fillRect(x0, y0, S, S);
+  g.fillStyle = css('--data-1'); g.fillRect(x0, y0, band, S);
+  g.fillStyle = css('--data-3'); g.fillRect(x0 + S - band, y0, band, S);
+  g.strokeStyle = '#000'; g.lineWidth = 2; g.strokeRect(x0, y0, S, S);
+  g.fillStyle = '#000'; g.font = '12px ' + css('--sans'); g.fillText('front', cx, y0 - 8);
+  g.fillStyle = css('--data-1'); g.textAlign = 'right'; g.fillText('left', x0 - 8, cy + 4);
+  g.fillStyle = css('--data-3'); g.textAlign = 'left'; g.fillText('right', x0 + S + 8, cy + 4); g.textAlign = 'center';
+  // which angle: the flashlight calibration if there is one, else the firmware's sun error
+  const calibrated = sun.room && (sun.curve || sun.model);
+  let ang = null, past = false, note;
+  if (calibrated) {
+    if (t.light != null) { ang = t.light; past = !!(sun.live && sun.live.past != null); }
+    note = ang == null ? 'No light above the room.' : past ? `Past ${f(Math.abs(ang), 0)}° ${ang > 0 ? 'left' : 'right'}: only one front sensor sees it.`
+      : `${f(Math.abs(ang), 0)}° ${ang > 0 ? 'left' : ang < 0 ? 'right' : ''}, from the flashlight calibration.`;
+  } else if (isFinite(t.sun) && t.lux && Math.max(t.lux[0], t.lux[1], t.lux[2] || 0) > 0) {
+    ang = t.sun;
+    note = `${f(Math.abs(ang), 0)}° ${ang > 0 ? 'left' : ang < 0 ? 'right' : ''}: the firmware's sun error, about ±45° at most. Calibrate with a flashlight (Calibration tab) for −90 to +90.`;
+  } else note = 'No reading yet.';
+  $('dashArcNote').textContent = note;
+  if (ang == null) return;
+  ang = Math.max(-90, Math.min(90, ang));
+  const [sx, sy] = sunXY(ang, R, cx, cy);
+  g.strokeStyle = '#000'; g.lineWidth = 1.5; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(...sunXY(ang, S * 0.75, cx, cy)); g.lineTo(...sunXY(ang, R - 30, cx, cy)); g.stroke(); g.setLineDash([]);
+  // the sun: rays, then a yellow disc; paler when it is only "that far or further"
+  g.globalAlpha = past ? 0.5 : 1;
+  g.strokeStyle = '#e0a800'; g.lineWidth = 3;
+  for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; g.beginPath(); g.moveTo(sx + 19 * Math.cos(a), sy + 19 * Math.sin(a)); g.lineTo(sx + 27 * Math.cos(a), sy + 27 * Math.sin(a)); g.stroke(); }
+  g.fillStyle = '#ffd400'; g.strokeStyle = '#000'; g.lineWidth = 1.5; g.beginPath(); g.arc(sx, sy, 15, 0, 7); g.fill(); g.stroke();
+  g.globalAlpha = 1;
+  g.fillStyle = '#000'; g.font = 'bold 13px ' + css('--sans');
+  const [lx, ly] = sunXY(ang, R - 46, cx, cy); g.fillText((past ? '≥' : '') + f(ang, 0) + '°', lx, ly + 4);
+}
+function sunTele(t) {
+  const raw = sunRaw(t); sun.lastRaw = raw;
+  if (sun.samples) sun.samples.push(raw);
+  $('sunFw').textContent = f(t.sun, 1);
+  sun.fw = t.sun;
+  sun.live = null;
+  if (sun.room && (sun.curve || sun.model)) {
+    const l = Math.max(0, raw[0] - sun.room[0]), r = Math.max(0, raw[1] - sun.room[1]);
+    if (l + r < 10) { sun.sm = null; $('sunNow').textContent = 'none'; }
+    else {
+      // smooth the two brightnesses, then take the ratio: the estimate glides instead of flickering
+      sun.sm = sun.sm ? [sun.sm[0] + SUN_SMOOTH * (l - sun.sm[0]), sun.sm[1] + SUN_SMOOTH * (r - sun.sm[1])] : [l, r];
+      sun.live = sunAngle(sunRho(sun.sm[0], sun.sm[1]));
+      if (sun.live) t.light = sun.live.past != null ? sun.live.past : sun.live.phi; // the Dashboard's card and chart
+      $('sunNow').textContent = !sun.live ? '–' : sun.live.past != null ? `past ${f(sun.live.past, 0)}` : f(sun.live.phi, 1);
+    }
+  } else $('sunNow').textContent = '–';
+  sunDash(t);
+  dashArc(t);
+  sunDraw();
+}
+function sunXY(phi, rad, cx, cy) { return [cx - rad * Math.sin(phi * DEG), cy - rad * Math.cos(phi * DEG)]; }
+function sunDraw() {
+  const cv = $('sunArc'); if (!cv || $('pgCal').hidden) return;
+  const g = cv.getContext('2d'), W = cv.width, Hh = cv.height, cx = W / 2, cy = Hh - 40, R = Math.min(W / 2 - 30, Hh - 70);
+  g.clearRect(0, 0, W, Hh);
+  const m = sun.model || {alpha: 45, k: 1, n: 1, phi0: 0}; // before a fit: assume ±45°
+  // each sensor's view: the half of the circle in front of it, shaded, strongest along its normal
+  const sensors = [[m.phi0 + m.alpha, '--data-1'], [m.phi0 - m.alpha, '--data-3']];
+  for (const [c, col] of sensors) {
+    g.fillStyle = css(col); g.globalAlpha = 0.16;
+    g.beginPath(); g.moveTo(cx, cy);
+    for (let p = Math.max(-90, c - 90); p <= Math.min(90, c + 90); p += 1) g.lineTo(...sunXY(p, R, cx, cy));
+    g.closePath(); g.fill();
+    g.globalAlpha = 1; g.strokeStyle = css(col); g.lineWidth = 2; g.setLineDash([5, 4]);
+    g.beginPath(); g.moveTo(cx, cy); g.lineTo(...sunXY(c, R * 0.55, cx, cy)); g.stroke(); g.setLineDash([]);
+  }
+  // the arc, ticks every 15°
+  g.strokeStyle = '#000'; g.lineWidth = 1.5; g.beginPath();
+  for (let p = -90; p <= 90; p += 1) { const [x, y] = sunXY(p, R, cx, cy); p === -90 ? g.moveTo(x, y) : g.lineTo(x, y); }
+  g.stroke();
+  g.fillStyle = '#000'; g.font = '11px ' + css('--sans'); g.textAlign = 'center';
+  for (let p = -90; p <= 90; p += 15) {
+    const [x1, y1] = sunXY(p, R, cx, cy), [x2, y2] = sunXY(p, R + 6, cx, cy), [tx, ty] = sunXY(p, R + 18, cx, cy);
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); g.fillText((p > 0 ? '+' : '') + p + '°', tx, ty + 4);
+  }
+  g.fillText('left (+)', 34, cy + 24); g.fillText('right (−)', W - 38, cy + 24); g.fillText('front', cx, 14);
+  // where both see the light: the measurable range
+  const e = sunEdge(m);
+  g.strokeStyle = '#000'; g.lineWidth = 5; g.globalAlpha = 0.25; g.beginPath();
+  for (let p = e.lo; p <= e.hi; p += 1) { const [x, y] = sunXY(p, R - 10, cx, cy); p === e.lo ? g.moveTo(x, y) : g.lineTo(x, y); }
+  g.stroke(); g.globalAlpha = 1;
+  // the satellite
+  g.fillStyle = '#fff'; g.strokeStyle = '#000'; g.lineWidth = 1.5; g.fillRect(cx - 22, cy - 14, 44, 28); g.strokeRect(cx - 22, cy - 14, 44, 28);
+  for (const [c, col] of sensors) { const [x, y] = sunXY(c, 22, cx, cy); g.fillStyle = css(col); g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill(); }
+  // recorded points
+  for (const p of sun.pts) { const [x, y] = sunXY(p.ang, R, cx, cy); g.fillStyle = css('--data-8'); g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill(); }
+  // the angle typed for the next point
+  const ta = +val('sunAng'); if (isFinite(ta)) { const [x, y] = sunXY(ta, R + 2, cx, cy); g.strokeStyle = css('--data-8'); g.lineWidth = 2; g.beginPath(); g.arc(x, y, 9, 0, 7); g.stroke(); }
+  // firmware's sun error and the fitted angle
+  if (isFinite(sun.fw)) { g.strokeStyle = css('--data-7'); g.lineWidth = 2; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(cx, cy); g.lineTo(...sunXY(sun.fw, R * 0.8, cx, cy)); g.stroke(); g.setLineDash([]); }
+  if (sun.live) {
+    const phi = sun.live.past != null ? sun.live.past : sun.live.phi, [x, y] = sunXY(phi, R, cx, cy);
+    g.strokeStyle = '#000'; g.lineWidth = 3; g.beginPath(); g.moveTo(cx, cy); g.lineTo(x, y); g.stroke();
+    g.fillStyle = '#ffd400'; g.strokeStyle = '#000'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 11, 0, 7); g.fill(); g.stroke();
+    if (sun.live.past != null) { g.fillStyle = '#000'; g.fillText('or further', x, y + 26); }
+  }
+}
+document.addEventListener('DOMContentLoaded', () => {});
+$('sunArc').addEventListener('click', ev => {
+  const cv = $('sunArc'), b = cv.getBoundingClientRect(), x = (ev.clientX - b.left) * cv.width / b.width, y = (ev.clientY - b.top) * cv.height / b.height;
+  const cx = cv.width / 2, cy = cv.height - 40;
+  let phi = Math.atan2(cx - x, cy - y) / DEG; phi = Math.max(-90, Math.min(90, Math.round(phi / 5) * 5));
+  $('sunAng').value = phi; sunDraw();
+});
+$('sunAng').addEventListener('input', sunDraw);
+sunLoad();
 
 // --- controller: `turn <deg/s>` twice a second while on (+ anticlockwise = left), `turn off` when off
 const ctl = {on: false, dir: 0, speed: 10, timer: null, hist: []};

@@ -429,6 +429,15 @@ class Link:
         except (OSError, ValueError):
             cal = {}
         changed = {k: float(v) for k, v in values.items() if k in CAL_NAMES and isinstance(v, (int, float))}
+        # the light-direction model (Calibration tab) lives only here: the page works the angle out
+        model = values.get("light_model")
+        if isinstance(model, dict) and len(json.dumps(model)) < 20000:
+            cal["light_model"] = model
+            cal["saved"] = datetime.now().isoformat(timespec="seconds")
+            CAL_FILE.write_text(json.dumps(cal, indent=2) + "\n")
+            self.info(f"light-direction model saved to {CAL_FILE.relative_to(HERE.parent)}")
+            if not changed:
+                return True
         if not changed:
             return False
         for k, v in changed.items():
@@ -547,6 +556,12 @@ def make_handler(link):
             if self.path in ("/", "/index.html", "/controller", "/health", "/calibration"):
                 # read each time, so a changed page shows on reload without restarting the station
                 self.send_body((HERE / "web" / "index.html").read_bytes(), "text/html; charset=utf-8")
+            elif self.path == "/cal":
+                try:
+                    body = CAL_FILE.read_bytes()
+                except OSError:
+                    body = b"{}"
+                self.send_body(body, "application/json")
             elif self.path == "/state":
                 self.send_body(json.dumps(link.state).encode(), "application/json")
             elif self.path == "/events":
