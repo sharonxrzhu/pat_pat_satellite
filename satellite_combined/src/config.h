@@ -5,11 +5,11 @@
 #pragma once
 
 // --- Pico 2 W pins, matching the top-drawer perfboard (ece-satellite/boards/top-drawer) ----------
-// I2C0 (core 0): MPU-6050, ADS1115, rear BH1750, OLED, bottom compass (GY-271: body angle on the stand)
+// I2C0 (core 0): MPU-6050, ADS1115, OLED
 #define PIN_SDA0 0
 #define PIN_SCL0 1
-// Pico ADC: each wing's load through its 10k guard (GP27/GP28), and the battery divider (GP26, only with
-// VBAT_INA219 0). With WING_ADC_ADS1115 1 these pins are left alone and the nets go to its A0/A1/A3 instead.
+// Pico ADC: each wing's load through its 10k guard (GP27/GP28), and the battery divider (GP26, with VBAT_SENSE 1).
+// With WING_ADC_ADS1115 1 these pins are left alone and the nets go to its A0/A1/A3 instead.
 #define PIN_ADC_BATTERY 26
 #define PIN_ADC_WING_RIGHT 27
 #define PIN_ADC_WING_LEFT 28
@@ -23,17 +23,12 @@
 #define PIN_EN 5
 #define PIN_NFT 6 // low means the driver found a fault
 #define PIN_MPU_INT 15 // wired, not used yet: the gyro is polled
-// LED_ON / BUZZER_ON_AT_START 0 (2026-12-10, Nina: off for this build): the status LED and the buzzer start switched
-// off. The Health page's switches (`part led on`, `part buzzer on`) still turn them on.
-#define LED_ON_AT_START 0
-#define BUZZER_ON_AT_START 0
 #define PIN_TOUCH 9    // [combined] Xinrong's TTP223 touch sensor OUT (used in ours/face.c)
 // Wing servos (MG90S): both on PWM slice 6, which the motor does not use. Their 5 V comes from the converter, not the Pico
 #define PIN_SERVO_RIGHT 12
 #define PIN_SERVO_LEFT 13
-#define PIN_LED 8     // status LED D2, through 330 ohm
-#define PIN_BUZZER 14 // active buzzer module BZ1, S pin
-#define BUZZER_ON 1   // ASSUMED: the module sounds when S is high. Set 0 if it beeps all the time and stops on a beep
+// Removed from the build (2026-12-11, Nina): the rear BH1750, the status LED (GP8), the buzzer (GP14), the bottom
+// compass (GY-271) and the INA219 battery monitor. Nothing in the firmware drives or reads them any more.
 // Reset button SW1 pulls RUN low; no GPIO.
 
 // --- Wi-Fi link to the ground station (link.c) --------------------------------------------------------
@@ -52,28 +47,15 @@
 #define TELEMETRY_HZ 10              // `tele on` default; `tele on 20` for faster
 
 // --- I2C addresses ---------------------------------------------------------------------------------
-// Bus speeds. 400 kHz is the top for everything on them (MPU-6050, BH1750, SSD1306, QMC5883L; the
+// Bus speeds. 400 kHz is the top for everything on them (MPU-6050, BH1750, SSD1306; the
 // AS5600 could do 1 MHz). Each breakout's own pull-ups make this work; drop to 100000 if reads fail with
 // long wires or a board without pull-ups (the Pico's internal ones, ~50k, are too weak for 400 kHz).
 #define I2C0_HZ 400000
 #define I2C1_HZ 400000
 #define ADDR_MPU 0x68
-#define ADDR_BH_REAR 0x23
 #define ADDR_OLED 0x3C
 #define ADDR_ADS 0x48         // ADS1115, ADDR pin to GND
-#define ADDR_INA219 0x40      // battery monitor, A0 and A1 open
 #define ADDR_AS5600 0x36      // wheel encoder, on I2C1
-// Bottom compass, a GY-271 on I2C0 in place of the lost bottom AS5600 (2026-12-07). GY-271 boards carry one of
-// three chips; the firmware uses whichever answers.
-// BODY_COMPASS 0: the final build does not use it. The firmware never talks to it, `status` says it is off, and
-// `calbody`/`bodycal` refuse. Set to 1 to bring it back. The pointing never used it either way.
-#define BODY_COMPASS 0
-// REAR_LIGHT 0: no rear BH1750 in the build (Nina, 2026-12-10). It is never read, pointing gets 0 for it, so the
-// sun behind reads as dark and the search turns the way the light was last seen going.
-#define REAR_LIGHT 0
-#define ADDR_QMC5883L 0x0D
-#define ADDR_HMC5883L 0x1E
-#define ADDR_QMC5883P 0x2C
 // 2026-12-10, checked one at a time on the bench: the left sensor (green side) has ADDR open, the right one
 // (orange side) has ADDR to 3V3
 #define ADDR_BH_FRONT_RIGHT 0x5C // on I2C1
@@ -90,10 +72,6 @@
 // The 2204: measured 2026-12-07 by hand, the encoder counted down anticlockwise, so -1. The N20: +1, from the first
 // angle steps on 2026-12-10, where -1 turned the body away from its target until the wheel hit its limit.
 #define WHEEL_SIGN (WHEEL_N20 ? 1.0f : -1.0f)
-
-// Bottom compass calibration. `calbody` measures it and prints a "BODYCAL ..." line; the ground station keeps that
-// and sends it back each time it connects. To keep it with no station, paste the numbers after "BODYCAL v1" here:
-// #define BODY_CAL_SAVED ax, ay, cx, cy, w00, w01, w11, sign, zero
 
 // --- Motor -----------------------------------------------------------------------------------------
 // Which wheel motor (2026-12-09, Nina: "no encoder, this motor and this driver").
@@ -148,14 +126,10 @@
 #define VBAT_DIVIDER (122.0f / 22.0f) // 100k over 22k
 #define VBAT_CUTOFF (3.3f * BATTERY_CELLS)
 #define VBAT_PRESENT 5.0f  // under this there is no battery, only USB
-// Battery reading (2026-12-08): an INA219 sits in the pack's + lead after the fuse and switch, before the split to
-// the step-up and the buck, so it sees the pack's voltage and everything the satellite draws. VBAT_SENSE 1 turns on
-// the low-battery cutoff, the refusal to run the motor on USB alone and the battery face.
-// VBAT_SENSE 0: not read at all (the tired face comes from use instead), as before the INA219.
-#define VBAT_SENSE 1
-// 1: the INA219 (ADDR_INA219, I2C0) reads it. 0: the 100k/22k divider on GP26 (or ADS1115 A0 with WING_ADC_ADS1115 1).
-#define VBAT_INA219 1
-#define INA219_SHUNT_OHMS 0.1f // ASSUMED: the usual breakout's R100 shunt. Read yours; +/-3.2 A full scale with it
+// Battery reading: the 100k/22k divider on GP26 (or ADS1115 A0 with WING_ADC_ADS1115 1). VBAT_SENSE 1 turns on the
+// low-battery cutoff, the refusal to run the motor on USB alone and the battery face. VBAT_SENSE 0: not read at all
+// (the tired face comes from use instead). The INA219 that read it before was removed from the build (2026-12-11).
+#define VBAT_SENSE 0 // 2026-12-11: no INA219 and no divider in this build, so GP26 would float: no battery reading
 // [combined] Tiredness while VBAT_SENSE is 0: 0 fresh .. 100 worn out
 #define TIRED_PER_PAT 5.0f    // each pat: tired after about 16 pats
 #define TIRED_PER_RUN_S 1.0f  // per second the wheel runs: tired after about 80 s of turning
@@ -230,6 +204,12 @@
 #define WING_ADC_ADS1115 0
 #define SOLAR_SENSE 1
 #define WING_LOAD_OHMS 47.0f
+// WING_DIRECT 1 (2026-12-11, Nina): each wing cell's + goes straight to its ADC pin (right GP27, pin 32; left GP28,
+// pin 34), 0 V dark to 3.3 V full sun, and the wings tilt to the angle that reads the most volts. The tracker then
+// works in millivolts: `status` and the page show mV, and `set wing_dark` is in mV. The pins must never see more
+// than 3.3 V: a 10k in series is cheap insurance. WING_DIRECT 0: the old 47 ohm load, tracked in microwatts.
+#define WING_DIRECT 1
+#define WING_DARK_MV 40.0f        // above the room light (Calibration tab, Solar panels: room light); was 100 total       // ASSUMED: below this the wing holds still. Set it just above the room with the light off
 #define SERVO_HZ 50
 #define SERVO_CENTER_US 1500.0f   // ASSUMED: wing flat, as in the CAD. Check with `wing r 0`
 #define SERVO_US_PER_DEG 10.0f    // ASSUMED: MG90S, about 900 us per 90 degrees. Check with `wing r 45`
@@ -238,7 +218,10 @@
 #define WING_LIMIT_DEG 85.0f      // short of the servo's end stops, so it never stalls against them
 #define WING_PERIOD_S 0.4f        // one tracking step per period
 #define WING_SETTLE_S 0.25f       // ASSUMED: MG90S moves 12 degrees in about 0.1 s unloaded, so 0.25 s is generous
-#define WING_SWEEP_STEP_DEG 15.0f // start-up sweep: about 5 s across the whole range
+#define WING_SWEEP_STEP_DEG 10.0f // start-up sweep: about 7 s across the whole range
+#define WING_SWEEP_PERIOD_S 0.18f // one sweep spot every 0.18 s: 18 spots in about 3.3 s
+#define WING_SWEEP_SETTLE_S 0.10f // MG90S: 10 deg in about 20 ms unloaded, so 0.1 s settles it with room to spare
+#define WING_NOISE_MV 5.0f        // WING_DIRECT: changes under 5 mV count as no change (the averaged ADC jitter is ~3)
 #define WING_START_STEP_DEG 6.0f
 #define WING_MIN_STEP_DEG 1.0f
 #define WING_MAX_STEP_DEG 12.0f

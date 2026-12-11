@@ -17,8 +17,10 @@ typedef struct {
     float start_step_deg, min_step_deg, max_step_deg;
     float period_s;                         // one step every period
     float settle_s;                         // ignore readings this long after a move, while the servo travels
+    float sweep_period_s, sweep_settle_s;   // the same for the sweep's small hops: faster, so the body turns less meanwhile
     float dark_uw;                          // below this the wing holds still: nothing to aim at
     float noise;                            // changes smaller than this fraction count as no change
+    float noise_abs;                        // ... or smaller than this (mV with WING_DIRECT): the ADC's own jitter
 } wing_cfg_t;
 
 typedef enum { WING_OFF, WING_TRACK, WING_DARK, WING_SWEEP } wing_state_t;
@@ -36,6 +38,10 @@ typedef struct {
     float best_uw, best_deg;
     float t, sum;
     int n;
+    float ambient;   // what the cell reads in room light alone (Calibration tab): taken off every reading
+    float full;      // what it reads facing the flashlight (Calibration tab sweep); 0 = not calibrated
+    float peak;      // the most light above the room seen since the last sweep
+    int low_n;       // decisions in a row at under half of the peak: the light has moved, sweep again
 } wing_t;
 
 void wing_init(wing_t *w, const wing_cfg_t *cfg);
@@ -43,5 +49,5 @@ void wing_start(wing_t *w);              // sweeps, then tracks
 void wing_stop(wing_t *w);               // holds the angle it is at
 void wing_hold(wing_t *w, float angle);  // stops, and moves to this angle
 
-// Call every control step with the wing's power. Returns the angle to send to the servo.
+// Call every control step with the wing's raw reading (ambient is taken off here). Returns the servo angle.
 float wing_step(wing_t *w, float power_uw, float dt);

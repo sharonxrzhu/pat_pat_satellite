@@ -59,36 +59,11 @@ static int low_battery_ticks = 0;
 static bool low_battery = false;
 static float tiredness = 0.0f; // [combined] 0..100, from pats and wheel running (VBAT_SENSE 0)
 static bool tired = false;     // [combined] showing the tired face
-static int beep_ticks = 0; // buzzer stays on while this counts down, one per control tick
 // [combined]
 static drive_t drive;            // stick -> wheel speed (Nina's rate loop, ours/drive.c)
 static float remote_rate = 0.0f; // rad/s anticlockwise: the body rate asked for (Controller page or X15 stick)
 static void turn_command(const char *arg); // [combined] below, with the rest of the turning
 static bool nina_eyes = false;   // `face nina` shows Nina's eyes instead of Xinrong's face
-
-static void beep(int ms) {
-    if (!part_on[PART_BUZZER]) return;
-    beep_ticks = ms * POINT_HZ / 1000;
-    if (beep_ticks < 1) beep_ticks = 1;
-    gpio_put(PIN_BUZZER, BUZZER_ON);
-}
-
-// Status LED: slow blink idle, fast blink on a fault or low battery, steady on while locked on the sun.
-// Buzzer: a beep at start, on a motor fault and when the battery runs low.
-static void lights_and_sound(uint32_t ms) {
-    bool on;
-    if (motor.state == MOTOR_FAULT || low_battery) on = (ms / 125) % 2;
-    else if ((mode == MODE_POINT || mode == MODE_ANGLE) && point.state == POINT_LOCKED) on = true;
-    else on = (ms / 500) % 2;
-    gpio_put(PIN_LED, on && part_on[PART_LED]);
-
-    static bool faulted = false;
-    bool fault = motor.state == MOTOR_FAULT;
-    if (fault && !faulted) beep(400);
-    faulted = fault;
-
-    if (beep_ticks > 0 && --beep_ticks == 0) gpio_put(PIN_BUZZER, !BUZZER_ON);
-}
 
 static float battery_volts(void) {
     return sensors.battery_ok ? sensors.vbat : 0.0f;
@@ -128,7 +103,7 @@ static void stop(void) {
 // Wing tracking needs the wing voltages: with the solar reading off (SOLAR_SENSE 0) it would sweep to one end and
 // stay there, so the wings are left where they are.
 static bool start_wings(void) {
-    if (!sensors.solar_on) return false;
+    if (!sensors.solar_on || !part_on[PART_WINGS]) return false; // panels switched off (Controller tab): they stay put
     wing_start(&wing_right);
     wing_start(&wing_left);
     servos_live[0] = servos_live[1] = true;
@@ -157,47 +132,31 @@ static void print_status(void) {
            state_names[motor.state], motor_fault_name(motor.fault));
     printf("sun error %.1f deg, gyro %.3f rad/s, wheel %.0f rpm (asked %.0f)\n", point.sun.error * RAD_TO_DEG,
            sensors.gyro * GYRO_SIGN, motor.speed * WHEEL_SIGN * RAD_TO_RPM, motor.target * WHEEL_SIGN * RAD_TO_RPM);
-    printf("light left %.0f right %.0f rear %.0f lux\n", motor.lux_left, motor.lux_right, sensors.lux_rear);
+    printf("light left %.0f right %.0f lux\n", motor.lux_left, motor.lux_right);
     printf("oled: %s, %lu writes failed\n", sensors.oled_ok ? "answered" : "not answering", (unsigned long)sensors.oled_errors);
     printf("i2c0 %lu Hz%s, i2c1 %lu Hz%s, last reset: %s\n", (unsigned long)i2c0_baud,
            sensors.i2c0_clear ? "" : " (was stuck low at start)", (unsigned long)motor.i2c1_baud,
            motor.i2c1_clear ? "" : " (stuck low)", reset_reason);
     printf("i2c1 light sensor recoveries while running: %lu\n", (unsigned long)motor.i2c1_recoveries);
 #if VBAT_SENSE
-#if VBAT_INA219
-    if (sensors.battery_ok)
-        printf("battery %.2f V, %.2f A out (INA219 0x%02X, %lu reads failed)\n", battery_volts(), sensors.ibat, ADDR_INA219,
-               (unsigned long)sensors.ina_errors);
-    else
-        printf("battery not read: INA219 (0x%02X) not answering, %lu reads failed\n", ADDR_INA219, (unsigned long)sensors.ina_errors);
-#else
     printf("battery %.2f V\n", battery_volts());
-#endif
 #else
     printf("battery not read (no divider, VBAT_SENSE 0), tiredness %.0f%%%s\n", tiredness, tired ? ", tired" : ""); // [combined]
 #endif
-    char body[32] = "not calibrated (calbody)"; // 24 characters: [24] left no room for the end
-    if (sensors.body_cal) snprintf(body, sizeof body, "%.1f deg", sensors.body_angle * RAD_TO_DEG);
-    if (!BODY_COMPASS)
-        printf("body angle: bottom compass off (BODY_COMPASS 0 in config.h)\n");
-    else if (!sensors.body_ok)
-        printf("body angle: bottom compass (GY-271, J18/J19) not answering\n");
-    else
-        printf("body angle %s on the stand; bottom compass %s at 0x%02X sees %.2f gauss%s%s\n", body,
-               sensors.body_chip, sensors.body_addr, sensors.body_gauss,
-               sensors.body_saturated ? ", MAXED OUT (magnet too close)" : "",
-               sensors_body_cal_running() ? ", calibrating: keep turning" : "");
 #if WING_ADC_ADS1115
     printf("ADS1115 (0x%02X): %s, %lu reads failed\n", ADDR_ADS, sensors.adc_ok ? "answered" : "NOT ANSWERING",
            (unsigned long)sensors.adc_errors);
 #endif
     if (!sensors.solar_on) printf("solar reading off: `solar on` to read the wings (" WING_INPUTS ")\n");
-    printf("wing right %.2f mV (%.0f uW) at %.0f deg, %s, range %.3f V%s\n", sensors.wing_right_mv,
-           sensors.wing_right_uw, wing_right.angle_deg, servos_live[0] ? wing_names[wing_right.state] : "limp",
+    printf("wing right %.2f mV (%.0f %s) at %.0f deg, %s, range %.3f V%s\n", sensors.wing_right_mv,
+           sensors.wing_right_uw, WING_DIRECT ? "mV tracked" : "uW", wing_right.angle_deg, servos_live[0] ? wing_names[wing_right.state] : "limp",
            sensors.wing_right_range, sensors.wing_right_clipped ? ", CLIPPED" : "");
-    printf("wing left  %.2f mV (%.0f uW) at %.0f deg, %s, range %.3f V%s\n", sensors.wing_left_mv,
-           sensors.wing_left_uw, wing_left.angle_deg, servos_live[1] ? wing_names[wing_left.state] : "limp",
+    printf("wing left  %.2f mV (%.0f %s) at %.0f deg, %s, range %.3f V%s\n", sensors.wing_left_mv,
+           sensors.wing_left_uw, WING_DIRECT ? "mV tracked" : "uW", wing_left.angle_deg, servos_live[1] ? wing_names[wing_left.state] : "limp",
            sensors.wing_left_range, sensors.wing_left_clipped ? ", CLIPPED" : "");
+    printf("wing room light: right %.0f, left %.0f (taken off before tracking; peak above it %.0f / %.0f)\n",
+           wing_right.ambient, wing_left.ambient, wing_right.peak, wing_left.peak);
+    printf("wing facing the flashlight: right %.0f, left %.0f (0 = not calibrated)\n", wing_right.full, wing_left.full);
 #if WHEEL_N20
     printf("wheel: N20 gear motor on a DRV8833, open loop, no encoder (speed estimated from volts, %.0f rpm max)\n",
            WHEEL_LIMIT_RPM);
@@ -215,8 +174,8 @@ static void print_status(void) {
     link_print_status();
     ota_print_status();
     remote_link_print_status(); // [combined]
-    printf("seen: gyro %d rear %d left %d right %d adc %d oled %d body %d\n", sensors.gyro_ok, sensors.rear_ok,
-           motor.left_ok, motor.right_ok, sensors.adc_ok, sensors.oled_ok, sensors.body_ok);
+    printf("seen: gyro %d left %d right %d adc %d oled %d\n", sensors.gyro_ok, motor.left_ok, motor.right_ok,
+           sensors.adc_ok, sensors.oled_ok);
 }
 
 // Named numbers the `set` command can change without a rebuild. Lost at power-off.
@@ -230,9 +189,11 @@ static struct {
     {"lock_enter", &point.cfg.lock_enter}, {"lock_leave", &point.cfg.lock_leave}, // rad
     {"wing_dark", &wing_right.cfg.dark_uw},
     {"wing_noise", &wing_right.cfg.noise}, {"wing_period", &wing_right.cfg.period_s},
-    {"wing_settle", &wing_right.cfg.settle_s},
+    {"wing_settle", &wing_right.cfg.settle_s}, {"wing_noise_mv", &wing_right.cfg.noise_abs},
+    {"wing_amb_r", &wing_right.ambient}, {"wing_amb_l", &wing_left.ambient}, // room light, Calibration tab
+    {"wing_full_r", &wing_right.full}, {"wing_full_l", &wing_left.full},     // facing the flashlight, same tab
     // calibration (Calibration tab): checked against the limits in set_value
-    {"gain_left", &light_gain[0]}, {"gain_right", &light_gain[1]}, {"gain_rear", &light_gain[2]},
+    {"gain_left", &light_gain[0]}, {"gain_right", &light_gain[1]},
     {"gyro_scale", &gyro_scale},
     {"servo_r_center", &servo_center_us[0]}, {"servo_l_center", &servo_center_us[1]},
     {"servo_r_scale", &servo_us_per_deg[0]}, {"servo_l_scale", &servo_us_per_deg[1]},
@@ -272,6 +233,7 @@ static void set_value(const char *name, const char *text) {
                 else if (strstr(name, "_center") && (v < 900.0f || v > 2100.0f)) printf("refused: a servo centre goes from 900 to 2100 us\n");
                 else if (strstr(name, "servo_") && strstr(name, "_scale") && (v < 4.0f || v > 20.0f)) printf("refused: servo us per degree goes from 4 to 20\n");
                 else if (strstr(name, "_sign") && v != 1.0f && v != -1.0f) printf("refused: a servo sign is 1 or -1\n");
+                else if ((!strncmp(name, "wing_amb_", 9) || !strncmp(name, "wing_full_", 10)) && (v < 0.0f || v > 3300.0f)) printf("refused: a panel reading goes from 0 to 3300 mV\n");
                 else {
                     *settings[i].value = v;
                     // a servo holding a wing moves to the new pulse at once, so the change can be seen
@@ -327,11 +289,6 @@ static void part_command(const char *name, const char *state) {
             part_on[i] = want;
             if (!want && i == PART_WHEEL) stop();
             if (!want && i == PART_WINGS) wings_limp();
-            if (!want && i == PART_BUZZER) {
-                beep_ticks = 0;
-                gpio_put(PIN_BUZZER, !BUZZER_ON);
-            }
-            if (!want && i == PART_LED) gpio_put(PIN_LED, false);
             if (!want && i == PART_BATTERY) sensors.battery_ok = false;
             printf("part %s %s\n", part_names[i], want ? "on" : "off");
             return;
@@ -421,7 +378,7 @@ static void run_command(char *line) {
         motor.clear_fault = true;
     } else if (!strcmp(word, "log")) {
         logging = arg && !strcmp(arg, "on");
-        if (logging) printf("ms,mode,sun_deg,gyro,wheel_rpm,cmd_rpm,left,right,rear,wr_uw,wl_uw,wr_deg,wl_deg,vbat,body_deg\n");
+        if (logging) printf("ms,mode,sun_deg,gyro,wheel_rpm,cmd_rpm,left,right,wr_uw,wl_uw,wr_deg,wl_deg,vbat\n");
     } else if (!strcmp(word, "turncal")) {
         uint32_t now = to_ms_since_boot(get_absolute_time());
         if (arg && !strcmp(arg, "start")) {
@@ -450,26 +407,6 @@ static void run_command(char *line) {
         } else {
             sensors_calibrate_gyro();
             printf("gyro bias %.4f rad/s\n", sensors.gyro_bias);
-        }
-    } else if (!BODY_COMPASS && (!strcmp(word, "calbody") || !strcmp(word, "bodycal"))) {
-        printf("%s: bottom compass is off (BODY_COMPASS 0 in config.h)\n", word);
-    } else if (!strcmp(word, "calbody")) {
-        if (arg && !strcmp(arg, "zero")) {
-            sensors_body_zero();
-            printf(sensors.body_cal ? "body angle is 0 here now\n" : "refused: calibrate first (calbody)\n");
-            if (sensors.body_cal) sensors_body_cal_print();
-        } else if (arg && !strcmp(arg, "stop")) {
-            sensors_body_cal_end(false);
-            printf("calbody: stopped, old calibration kept\n");
-        } else if (arg && !strcmp(arg, "done")) {
-            sensors_body_cal_end(true);
-        } else if (mode != MODE_IDLE) {
-            printf("refused: stop first, then turn the body by hand\n"); // the wheel would fight the hand
-        } else if (!sensors_body_cal_start()) {
-            printf("calbody: the bottom compass (GY-271, J18/J19) is not answering\n");
-        } else {
-            printf("calbody: turn the body slowly by hand, one full turn and a bit, on the stand. It stops by itself "
-                   "(or `calbody done`, `calbody stop`)\n");
         }
     } else if (!strcmp(word, "suncal")) {
         // From the station's Calibration tab, sent on connect (see pointing.h):
@@ -508,23 +445,6 @@ static void run_command(char *line) {
             printf("suncal %s: room %.0f / %.0f lux, min %.0f, %d of %d angles\n", suncal.on ? "on" : "off", suncal.room[0],
                    suncal.room[1], suncal.min, __builtin_popcountll(got), SUNCAL_N);
         }
-    } else if (!strcmp(word, "bodycal")) {
-        // bodycal <ax> <ay> <cx> <cy> <w00> <w01> <w11> <sign> <zero>: the numbers of a BODYCAL line, from the station
-        if (!arg) {
-            sensors_body_cal_print();
-        } else {
-            float v[9];
-            int n = 0;
-            v[n++] = strtof(arg, NULL);
-            if (arg2) v[n++] = strtof(arg2, NULL);
-            if (n == 2)
-                for (char *tok; n < 9 && (tok = strtok(NULL, " "));) v[n++] = strtof(tok, NULL);
-            if (n == 9 && sensors_body_cal_load(v)) {
-                printf("bodycal: loaded\n");
-            } else {
-                printf("bodycal: needs the nine numbers of a BODYCAL line\n");
-            }
-        }
     } else if (!strcmp(word, "tele")) {
         int hz = arg2 ? atoi(arg2) : TELEMETRY_HZ;
         if (hz < 1) hz = 1;
@@ -562,19 +482,17 @@ static void run_command(char *line) {
         printf("face: %s\n", nina_eyes ? "Nina's eyes" : "Xinrong's face");
     } else if (!strcmp(word, "ping")) {
         printf("pong %lu\n", (unsigned long)to_ms_since_boot(get_absolute_time()));
-    } else if (!strcmp(word, "beep")) {
-        beep(arg ? atoi(arg) : 200);
     } else if (!strcmp(word, "set")) {
         set_value(arg, arg2);
     } else {
         printf("commands: status, point, wheel <rpm>, stop, wings on|off, solar on|off, wing r|l <deg>, clear, log on|off, "
-               "part [name on|off], calgyro, turncal start|done|stop, calbody [zero|done|stop], bodycal [numbers], suncal [room|t|on|off], angle zero|<deg>, beep [ms], set <name> <value>, test [name], tele on [hz]|off, wifi, ota, ping, "
+               "part [name on|off], calgyro, turncal start|done|stop, suncal [room|t|on|off], angle zero|<deg>, set <name> <value>, test [name], tele on [hz]|off, wifi, ota, ping, "
                "mood <idle|search|turn|happy|worried|startled|tired|fault|auto>, screen on [hz]|off, face xinrong|nina, turn <deg/s>|off\n");
     }
 }
 
 static void read_serial(void) {
-    static char line[128]; // a bodycal line is about 90 characters
+    static char line[128]; // a suncal t line is up to 128 characters
     static size_t len = 0;
     int c;
     while ((c = getchar_timeout_us(0)) != PICO_ERROR_TIMEOUT) {
@@ -636,7 +554,6 @@ static void check_battery(void) {
     if (low_battery_ticks > LOW_BATTERY_TICKS && !low_battery) {
         low_battery = true;
         stop();
-        beep(1000);
         printf("battery low, motor off\n");
     }
     if (v >= VBAT_PRESENT) motor.vbus = MOTOR_SUPPLY_V > 0.0f && !WHEEL_N20 ? MOTOR_SUPPLY_V : v;
@@ -656,7 +573,7 @@ static void control_step(void) {
     } else if (mode == MODE_POINT) {
         float left = SUN_SIGN > 0.0f ? motor.lux_left : motor.lux_right;
         float right = SUN_SIGN > 0.0f ? motor.lux_right : motor.lux_left;
-        float cmd = pointing_step(&point, left, right, REAR_LIGHT ? sensors.lux_rear : 0.0f, sensors.gyro * GYRO_SIGN, 1.0f / POINT_HZ);
+        float cmd = pointing_step(&point, left, right, sensors.gyro * GYRO_SIGN, 1.0f / POINT_HZ);
         // Hold still while the motor is still aligning
         if (motor.state == MOTOR_RUN) {
             motor.target = cmd * WHEEL_SIGN;
@@ -784,7 +701,6 @@ static rl_mode_t face_mode(void) { // what the face shows while the remote is of
 
 static void remote_step(uint32_t ms) {
     float lux = motor.lux_left > motor.lux_right ? motor.lux_left : motor.lux_right;
-    if (sensors.lux_rear > lux) lux = sensors.lux_rear;
     uint8_t sun = 0;
     if (mode == MODE_POINT) {
         if (point.state == POINT_SEARCH) sun = point.sun.view == SUN_NONE ? 4 : 1;
@@ -864,7 +780,9 @@ static void wings_step(void) {
     // while one plays: power read with the wing mid-flap would be credited to the tracked angle and lead it astray
     float gr, gl;
     static bool gesturing = false;
-    if (face_wing_offsets(&gr, &gl)) {
+    // Only the light moves the panels while they track (Nina, 2026-12-11): no flaps or leans from the face then
+    bool tracking = wing_right.state != WING_OFF || wing_left.state != WING_OFF;
+    if (!tracking && face_wing_offsets(&gr, &gl)) {
         servo_set(SERVO_RIGHT, wing_right.angle_deg + gr);
         servo_set(SERVO_LEFT, wing_left.angle_deg + gl);
         gesturing = true;
@@ -917,38 +835,33 @@ static void screen_line(void) {
 }
 
 static void log_line(uint32_t ms) {
-    printf("%lu,%d,%.2f,%.4f,%.0f,%.0f,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f,%.1f,%.2f,%.1f\n", (unsigned long)ms, mode,
+    printf("%lu,%d,%.2f,%.4f,%.0f,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f,%.1f,%.2f\n", (unsigned long)ms, mode,
            point.sun.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN, motor.speed * WHEEL_SIGN * RAD_TO_RPM,
-           motor.target * WHEEL_SIGN * RAD_TO_RPM, motor.lux_left, motor.lux_right, sensors.lux_rear, sensors.wing_right_uw,
-           sensors.wing_left_uw, wing_right.angle_deg, wing_left.angle_deg, battery_volts(),
-           sensors.body_angle * RAD_TO_DEG);
+           motor.target * WHEEL_SIGN * RAD_TO_RPM, motor.lux_left, motor.lux_right, sensors.wing_right_uw,
+           sensors.wing_left_uw, wing_right.angle_deg, wing_left.angle_deg, battery_volts());
 }
 
 // One line of JSON for the ground station: "TEL {...}"
 static void tele_line(uint32_t ms) {
     char vbat_json[12] = "null"; // no divider (VBAT_SENSE 0): not read, so not a number
     if (VBAT_SENSE) snprintf(vbat_json, sizeof vbat_json, "%.2f", battery_volts());
-    char ibat_json[12] = "null"; // only the INA219 measures current
-    if (VBAT_SENSE && VBAT_INA219 && sensors.battery_ok) snprintf(ibat_json, sizeof ibat_json, "%.3f", sensors.ibat);
     printf("TEL {\"t\":%lu,\"mode\":\"%s\",\"point\":\"%s\",\"motor\":\"%s\",\"fault\":\"%s\","
            "\"sun\":%.2f,\"gyro\":%.4f,\"wheel\":%.0f,\"cmd\":%.0f,\"volts\":%.2f,"
-           "\"lux\":[%.0f,%.0f,%.0f],\"wing_uw\":[%.1f,%.1f],\"wing_mv\":[%.2f,%.2f],\"wing_deg\":[%.1f,%.1f],"
-           "\"wing_state\":[\"%s\",\"%s\"],\"vbat\":%s,\"ibat\":%s,\"body\":%.1f,\"body_cal\":%d,\"body_g\":%.2f,"
-           "\"body_sat\":%d,\"calbody\":%d,\"low_battery\":%d,"
-           "\"seen\":{\"gyro\":%d,\"rear\":%d,\"left\":%d,\"right\":%d,\"adc\":%d,\"oled\":%d,\"body\":%d},"
+           "\"lux\":[%.0f,%.0f],\"wing_uw\":[%.1f,%.1f],\"wing_mv\":[%.2f,%.2f],\"wing_deg\":[%.1f,%.1f],"
+           "\"wing_state\":[\"%s\",\"%s\"],\"vbat\":%s,\"low_battery\":%d,"
+           "\"seen\":{\"gyro\":%d,\"left\":%d,\"right\":%d,\"adc\":%d,\"oled\":%d},"
            "\"loop_us\":%lu,\"late\":%lu,\"mood\":\"%s\","
-           "\"turn\":%.1f,\"solar\":%d,\"compass\":%d,\"vbat_sense\":%d,\"tired\":%.0f,\"is_tired\":%d,"
+           "\"turn\":%.1f,\"solar\":%d,\"vbat_sense\":%d,\"tired\":%.0f,\"is_tired\":%d,"
            "\"remote\":%d,\"face\":\"%s\",\"touch\":%d,\"servo_us\":[%.0f,%.0f],"
            "\"acc\":[%.3f,%.3f,%.3f],\"gxy\":[%.2f,%.2f],\"imu_c\":%.1f,\"yaw\":%.2f,\"suncal\":%d,\"aim\":%.2f,\"sun_rate\":%.2f,\"heading\":%.1f,\"target\":%.1f}\n",
            (unsigned long)ms, mode_names[mode], point_names[point.state], state_names[motor.state],
            motor_fault_name(motor.fault), point.sun.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN,
            motor.speed * WHEEL_SIGN * RAD_TO_RPM, motor.target * WHEEL_SIGN * RAD_TO_RPM, motor.volts, motor.lux_left, motor.lux_right,
-           sensors.lux_rear, sensors.wing_right_uw, sensors.wing_left_uw, sensors.wing_right_mv, sensors.wing_left_mv,
+           sensors.wing_right_uw, sensors.wing_left_uw, sensors.wing_right_mv, sensors.wing_left_mv,
            wing_right.angle_deg, wing_left.angle_deg, servos_live[0] ? wing_names[wing_right.state] : "limp",
-           servos_live[1] ? wing_names[wing_left.state] : "limp", vbat_json, ibat_json, sensors.body_angle * RAD_TO_DEG,
-           sensors.body_cal, sensors.body_gauss, sensors.body_saturated, sensors_body_cal_running(), low_battery, sensors.gyro_ok, sensors.rear_ok, motor.left_ok, motor.right_ok, sensors.adc_ok,
-           sensors.oled_ok, sensors.body_ok, (unsigned long)motor.worst_tick_us, (unsigned long)motor.overruns,
-           eyes_mood_names[current_mood], remote_rate * RAD_TO_DEG, sensors.solar_on, BODY_COMPASS, VBAT_SENSE,
+           servos_live[1] ? wing_names[wing_left.state] : "limp", vbat_json, low_battery, sensors.gyro_ok,
+           motor.left_ok, motor.right_ok, sensors.adc_ok, sensors.oled_ok, (unsigned long)motor.worst_tick_us, (unsigned long)motor.overruns,
+           eyes_mood_names[current_mood], remote_rate * RAD_TO_DEG, sensors.solar_on, VBAT_SENSE,
            tiredness, tired, REMOTE_ENABLE, nina_eyes ? "nina" : "xinrong", gpio_get(PIN_TOUCH), servo_pulse_us[0],
            servo_pulse_us[1], sensors.accel[0], sensors.accel[1], sensors.accel[2], sensors.gyro_xy[0], sensors.gyro_xy[1],
            sensors.imu_temp, yaw_rad * RAD_TO_DEG, suncal.on, point.aim * RAD_TO_DEG,
@@ -971,45 +884,40 @@ static const char *read_reset_reason(void) {
 
 // Once a second with telemetry on: "HEALTH {...}", everything the ground station's Health page judges each part by
 static void health_line(uint32_t ms) {
-    char off[96] = ""; // the parts switched off, as a JSON list body: "rear","buzzer"
+    char off[96] = ""; // the parts switched off, as a JSON list body: "battery","wings"
     size_t n = 0;
     for (int i = 0; i < PART_COUNT; i++)
         if (!part_on[i]) n += (size_t)snprintf(off + n, sizeof off - n, "%s\"%s\"", n ? "," : "", part_names[i]);
     if (!sensors.solar_on) snprintf(off + n, sizeof off - n, "%s\"solar\"", n ? "," : "");
     printf("HEALTH {\"up\":%lu,\"reset\":\"%s\",\"i2c_hz\":[%lu,%lu],\"i2c_clear\":[%d,%d],"
            "\"gyro\":{\"ok\":%d,\"raw\":%d,\"same\":%lu,\"err\":%lu,\"reinit\":%lu,\"bias\":%.3f},"
-           "\"rear\":{\"ok\":%d,\"raw\":%u,\"err\":%lu},\"front_err\":[%lu,%lu],"
+           "\"front_err\":[%lu,%lu],"
            "\"enc\":{\"jit\":%d,\"raw\":%u,\"err\":%lu,\"status\":%u,\"agc\":%u,\"mag\":%u,\"pp\":%d,\"pp_want\":%d},"
            "\"drv\":{\"nft\":%d,\"en\":%d,\"fault_rpm\":%.0f},\"core1\":{\"ticks\":%lu,\"worst\":%lu,\"late\":%lu},"
-           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oled_err\":%lu,\"adc\":%d,\"adc_err\":%lu,\"adc_kind\":\"%s\",\"ina\":{\"ok\":%d,\"err\":%lu},\"touch\":%d,\"pats\":%lu,"
+           "\"servo\":[%d,%d],\"wing_clip\":[%d,%d],\"oled\":%d,\"oled_err\":%lu,\"adc\":%d,\"adc_err\":%lu,\"adc_kind\":\"%s\",\"touch\":%d,\"pats\":%lu,"
            "\"wifi\":{\"mode\":\"%s\",\"rssi\":%d,\"client\":%d,\"dropped\":%lu},\"ble\":%d,\"ota\":%d,\"wheel\":\"%s\",\"wheel_max\":%.0f,"
-           "\"cal\":{\"gain\":[%.3f,%.3f,%.3f],\"gyro_scale\":%.5f,\"turncal\":%d,\"turn_deg\":%.1f,"
-           "\"servo\":[[%.1f,%.3f,%.0f],[%.1f,%.3f,%.0f]]},\"off\":[%s]}\n",
+           "\"cal\":{\"gain\":[%.3f,%.3f],\"gyro_scale\":%.5f,\"turncal\":%d,\"turn_deg\":%.1f,"
+           "\"servo\":[[%.1f,%.3f,%.0f],[%.1f,%.3f,%.0f]],\"wing_amb\":[%.1f,%.1f],\"wing_full\":[%.1f,%.1f]},\"off\":[%s]}\n",
            (unsigned long)(ms / 1000), reset_reason, (unsigned long)i2c0_baud, (unsigned long)motor.i2c1_baud,
            sensors.i2c0_clear, motor.i2c1_clear, sensors.gyro_ok, sensors.gyro_raw, (unsigned long)sensors.gyro_same,
-           (unsigned long)sensors.gyro_errors, (unsigned long)sensors.gyro_reinits, sensors.gyro_bias * RAD_TO_DEG, sensors.rear_ok, sensors.rear_raw,
-           (unsigned long)sensors.rear_errors, (unsigned long)motor.light_errors[0], (unsigned long)motor.light_errors[1],
+           (unsigned long)sensors.gyro_errors, (unsigned long)sensors.gyro_reinits, sensors.gyro_bias * RAD_TO_DEG,
+           (unsigned long)motor.light_errors[0], (unsigned long)motor.light_errors[1],
            motor.enc_jitter, motor.enc_raw, (unsigned long)motor.enc_errors, motor.enc_status, motor.enc_agc, motor.enc_magnitude,
            motor.pole_pairs_seen, POLE_PAIRS, gpio_get(PIN_NFT), gpio_get_out_level(PIN_EN),
            motor.fault_speed * WHEEL_SIGN * RAD_TO_RPM, (unsigned long)motor.ticks, (unsigned long)motor.worst_tick_us,
            (unsigned long)motor.overruns, servos_live[0], servos_live[1], sensors.wing_right_clipped,
            sensors.wing_left_clipped, sensors.oled_ok, (unsigned long)sensors.oled_errors, sensors.adc_ok,
            (unsigned long)sensors.adc_errors, WING_ADC_ADS1115 ? "ads1115" : "pico",
-           VBAT_SENSE && VBAT_INA219 ? sensors.ina_ok : -1, (unsigned long)sensors.ina_errors, gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
+           gpio_get(PIN_TOUCH), (unsigned long)face_pat_count(), link_mode(),
            link_rssi(), link_client(), link_dropped(), ble_connected(), ota_busy(),
-           WHEEL_N20 ? "n20" : "bldc", WHEEL_LIMIT_RPM, light_gain[0], light_gain[1], light_gain[2], gyro_scale,
+           WHEEL_N20 ? "n20" : "bldc", WHEEL_LIMIT_RPM, light_gain[0], light_gain[1], gyro_scale,
            turncal.on, turncal.rad * RAD_TO_DEG, servo_center_us[0], servo_us_per_deg[0], servo_sign[0],
-           servo_center_us[1], servo_us_per_deg[1], servo_sign[1], off);
+           servo_center_us[1], servo_us_per_deg[1], servo_sign[1], wing_right.ambient, wing_left.ambient, wing_right.full, wing_left.full, off);
 }
 
 int main(void) {
     stdio_init_all();
     reset_reason = read_reset_reason();
-    gpio_init(PIN_LED);
-    gpio_set_dir(PIN_LED, GPIO_OUT);
-    gpio_init(PIN_BUZZER);
-    gpio_set_dir(PIN_BUZZER, GPIO_OUT);
-    gpio_put(PIN_BUZZER, !BUZZER_ON);
     sleep_ms(500); // let the sensors power up
 
     sensors_init();
@@ -1028,8 +936,11 @@ int main(void) {
         .max_step_deg = WING_MAX_STEP_DEG,
         .period_s = WING_PERIOD_S,
         .settle_s = WING_SETTLE_S,
-        .dark_uw = WING_DARK_UW,
+        .sweep_period_s = WING_SWEEP_PERIOD_S,
+        .sweep_settle_s = WING_SWEEP_SETTLE_S,
+        .dark_uw = WING_DIRECT ? WING_DARK_MV : WING_DARK_UW, // WING_DIRECT: mV
         .noise = WING_NOISE,
+        .noise_abs = WING_DIRECT ? WING_NOISE_MV : 0.0f,
     };
     wing_init(&wing_right, &wcfg);
     wing_init(&wing_left, &wcfg);
@@ -1067,7 +978,6 @@ int main(void) {
     start_pointing();
 #endif
 
-    beep(150); // ready
     absolute_time_t next = get_absolute_time();
     uint32_t tick = 0;
     int page = 0;
@@ -1080,14 +990,11 @@ int main(void) {
         if (turncal.on) turncal.rad += sensors.gyro * GYRO_SIGN / POINT_HZ;
         yaw_rad += sensors.gyro * GYRO_SIGN / POINT_HZ;
         if (tick % 10 == 5) sensors_read_imu();
-        if (tick % 2 == 0) sensors_read_rear();
-        else sensors_read_body();
         sensors_read_adc();
         check_battery();
         remote_step(ms); // [combined]
         control_step();
         wings_step();
-        lights_and_sound(ms);
         static uint32_t last_auto_try;
         if (auto_point_wanted && mode == MODE_IDLE && ms - last_auto_try >= 3000) {
             last_auto_try = ms;

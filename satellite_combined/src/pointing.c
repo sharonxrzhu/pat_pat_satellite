@@ -50,31 +50,26 @@ float suncal_angle(float rho) {
     return suncal.ang[i] + f * (suncal.ang[i + 1] - suncal.ang[i]);
 }
 
-static sun_t sun_calibrated(float left, float right, float rear, float dark_lux) {
+static sun_t sun_calibrated(float left, float right) {
     sun_t s = {SUN_NONE, 0.0f};
     float l = left - suncal.room[0], r = right - suncal.room[1];
     if (l < 0.0f) l = 0.0f;
     if (r < 0.0f) r = 0.0f;
-    float front = left > right ? left : right;
-    bool behind = rear >= dark_lux && rear > front;
-    if (l + r < suncal.min && !behind) return s;
+    if (l + r < suncal.min) return s;
     s.error = light_sign * (l + r > 0.0f ? suncal_angle((l - r) / (l + r)) : 0.0f);
-    s.view = behind ? SUN_BEHIND : SUN_AHEAD;
+    s.view = SUN_AHEAD;
     return s;
 }
 
-sun_t sun_estimate(float left, float right, float rear, float dark_lux) {
-    if (suncal.on) return sun_calibrated(left, right, rear, dark_lux);
+sun_t sun_estimate(float left, float right, float dark_lux) {
+    if (suncal.on) return sun_calibrated(left, right);
     sun_t s = {SUN_NONE, 0.0f};
     float front = left > right ? left : right;
-    if ((front > rear ? front : rear) < dark_lux) return s;
+    if (front < dark_lux) return s;
 
-    float room = rear;
-    if (left < room) room = left;
-    if (right < room) room = right;
-
-    s.error = light_sign * atan2f(left - right, (left - room) + (right - room));
-    s.view = rear > front ? SUN_BEHIND : SUN_AHEAD;
+    // No room light is taken off here: no sensor measures it (2026-12-11). The suncal table above does
+    s.error = light_sign * atan2f(left - right, left + right);
+    s.view = SUN_AHEAD;
     return s;
 }
 
@@ -106,7 +101,7 @@ void pointing_reset(pointing_t *p, float wheel_speed) {
     p->sun_rate = 0.0f;
 }
 
-// Keeps p->aim and p->sun_rate (see TRACK_W). Only while the sun is ahead: behind or dark it starts again.
+// Keeps p->aim and p->sun_rate (see TRACK_W). Only while the sun is ahead: in the dark it starts again.
 static void track(pointing_t *p, float gyro, float dt) {
     if (p->sun.view != SUN_AHEAD) {
         p->tracking = false;
@@ -174,10 +169,9 @@ static float choose_rate(pointing_t *p) {
         return clampf(p->sun_rate + c->kp_angle * p->aim, -c->max_rate, c->max_rate);
     }
 
-    // Lost it: look the way it went. With no rear sensor (REAR_LIGHT 0) that is the side it was last seen on.
+    // Lost it: look the way it went, the side it was last seen on
     if (p->state == POINT_TURN || p->state == POINT_LOCKED) p->search_dir = p->last_error_sign;
     p->state = POINT_SEARCH;
-    if (p->sun.view == SUN_BEHIND) p->search_dir = signf(p->sun.error);
 
     // Bearing drag eats wheel speed all the time the body turns. When the wheel runs out, go back the
     // other way, which winds it down again. The ratchet unloads instead (pointing_step) and keeps going.
@@ -201,8 +195,8 @@ static void bleed_wheel(pointing_t *p, float gyro, float dt) {
 
 static float steer(pointing_t *p, float gyro, float dt);
 
-float pointing_step(pointing_t *p, float left, float right, float rear, float gyro, float dt) {
-    p->sun = sun_estimate(left, right, rear, p->cfg.dark_lux);
+float pointing_step(pointing_t *p, float left, float right, float gyro, float dt) {
+    p->sun = sun_estimate(left, right, p->cfg.dark_lux);
     // A moving light slips out of view now and then (past the sensors' edge, or a fast swing): for lost_hold, steer
     // on where the tracker says it went (its own rate, minus the body's) instead of giving up and searching
     if (p->sun.view == SUN_NONE && p->tracking && p->lost_s < lost_hold) {

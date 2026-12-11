@@ -142,7 +142,9 @@ static bool deadline_reached(uint32_t now, uint32_t deadline) {
 static int tween_fixed(int current, int target) {
     // RoboEyes-style easing: cover one quarter of the remaining distance each frame.
     int difference = target - current;
-    if (difference > -2 && difference < 2) return target;
+    // [combined] within 4 the quarter step rounds to 0 and it never arrives: -3 >> 8 is -1, which kept the arm
+    // "leaning" for ever after a clockwise turn and froze the solar panels' tracking (2026-12-11)
+    if (difference > -4 && difference < 4) return target;
     return current + difference / 4;
 }
 

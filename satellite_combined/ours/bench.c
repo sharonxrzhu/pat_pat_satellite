@@ -67,7 +67,7 @@ static const char *who(int bus, uint8_t a) {
     switch (a) {
     case 0x68: return "MPU-6050";
     case 0x48: return "ADS1115";
-    case 0x23: return bus ? "front-right BH1750" : "rear BH1750";
+    case 0x23: return bus ? "front-right BH1750" : "?";
     case 0x5C: return "front-left BH1750 (ADDR high)";
     case 0x3C: return "OLED";
     case 0x36: return bus ? "wheel AS5600" : "bottom AS5600";
@@ -90,7 +90,7 @@ static void scan(void) {
         }
         printf(n ? "\n" : "  nothing\n");
     }
-    printf("expected I2C0: 0x68 MPU, 0x23 rear light, 0x3C OLED (no ADS1115; bottom compass off)\n");
+    printf("expected I2C0: 0x68 MPU, 0x3C OLED (no ADS1115)\n");
     printf("expected I2C1: 0x36 wheel encoder, 0x23 front-right light, 0x5C front-left light\n");
 }
 
@@ -132,7 +132,6 @@ static void probe(void) {
     // put everything back
     gpio_init(PIN_EN); gpio_set_dir(PIN_EN, GPIO_OUT); gpio_put(PIN_EN, 0);
     gpio_init(PIN_NFT); gpio_set_dir(PIN_NFT, GPIO_IN); gpio_pull_up(PIN_NFT);
-    gpio_init(PIN_LED); gpio_set_dir(PIN_LED, GPIO_OUT);
     gpio_init(PIN_TOUCH); gpio_set_dir(PIN_TOUCH, GPIO_IN); gpio_disable_pulls(PIN_TOUCH);
     pwm_pin(PIN_IN1); pwm_pin(PIN_IN2); pwm_pin(PIN_IN3);
     i2c_setup();
@@ -303,12 +302,12 @@ static void hw_diag(void) {
     int r1 = i2c_write_timeout_us(i2c0, 0x3C, b, 2, false, 20000);
     int r4 = i2c_write_timeout_us(i2c0, 0x3C, b, 2, false, 200000);
     printf("  timeout 200ms: %d\n", r4);
-    uint8_t x; int r3 = i2c_read_blocking(i2c0, 0x23, &x, 1, false);
-    printf("  write 0x3C timeout-ver %d, blocking %d; read 0x23 %d  (2 = ok, -1 = no ack, -2 = timeout)\n", r1, r2, r3);
+    uint8_t x; int r3 = i2c_read_blocking(i2c0, 0x68, &x, 1, false);
+    printf("  write 0x3C timeout-ver %d, blocking %d; read 0x68 %d  (2 = ok, -1 = no ack, -2 = timeout)\n", r1, r2, r3);
 }
 
-// Light test: the three BH1750s. Rear on I2C0 at 0x23, front-right on I2C1 at
-// 0x23, front-left on I2C1 at 0x5C (its ADDR pin tied to 3V3).
+// Light test: the two front BH1750s, front-right on I2C1 at 0x23, front-left on
+// I2C1 at 0x5C (its ADDR pin tied to 3V3).
 static bool light_stream = false;
 static int light_read(i2c_inst_t *bus, uint8_t addr) {
     uint8_t on = 0x01, cont = 0x10, b[2];
@@ -318,10 +317,10 @@ static int light_read(i2c_inst_t *bus, uint8_t addr) {
     return (int)(((b[0] << 8) | b[1]) / 1.2f);
 }
 static void light_line(void) {
-    const char *names[3] = {"rear (I2C0 pins 1/2, 0x23)", "front-right (I2C1 pins 14/15, 0x23)", "front-left (I2C1 pins 14/15, 0x5C)"};
-    int lux[3] = {light_read(i2c0, 0x23), light_read(i2c1, 0x23), light_read(i2c1, 0x5C)};
+    const char *names[2] = {"front-right (I2C1 pins 14/15, 0x23)", "front-left (I2C1 pins 14/15, 0x5C)"};
+    int lux[2] = {light_read(i2c1, 0x23), light_read(i2c1, 0x5C)};
     printf("LIGHT:");
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 2; k++) {
         if (lux[k] < 0) printf("  %s NOT ANSWERING", names[k]);
         else printf("  %s %5d lux", names[k], lux[k]);
     }
@@ -389,7 +388,6 @@ int main(void) {
     stdio_init_all();
     gpio_init(PIN_EN); gpio_set_dir(PIN_EN, GPIO_OUT); gpio_put(PIN_EN, 0);
     gpio_init(PIN_NFT); gpio_set_dir(PIN_NFT, GPIO_IN); gpio_pull_up(PIN_NFT);
-    gpio_init(PIN_LED); gpio_set_dir(PIN_LED, GPIO_OUT);
     gpio_init(PIN_TOUCH); gpio_set_dir(PIN_TOUCH, GPIO_IN); gpio_disable_pulls(PIN_TOUCH);
     pwm_pin(PIN_IN1); pwm_pin(PIN_IN2); pwm_pin(PIN_IN3);
     i2c_init(i2c0, 100000); i2c_init(i2c1, 100000);
@@ -450,7 +448,6 @@ int main(void) {
         }
 
         uint32_t ms = to_ms_since_boot(now);
-        gpio_put(PIN_LED, spinning || holding ? (ms / 100) & 1 : (ms / 1000) & 1);
         if (ms >= next_print && (spinning || holding)) { next_print = ms + 2000; status(); }
         static uint32_t next_imu;
         if (imu_stream && ms >= next_imu) { next_imu = ms + 500; imu_line(); }

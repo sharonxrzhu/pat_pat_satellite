@@ -54,13 +54,9 @@ static void test_i2c(void) {
     static const struct {
         uint8_t addr;
         const char *name;
-    } want[] = {{ADDR_MPU, "MPU-6050"}, {ADDR_BH_REAR, "rear BH1750 (J6)"},
-                {ADDR_OLED, "OLED (J5)"},
+    } want[] = {{ADDR_MPU, "MPU-6050"}, {ADDR_OLED, "OLED (J5)"},
 #if WING_ADC_ADS1115
                 {ADDR_ADS, "ADS1115 (ADDR to GND)"},
-#endif
-#if VBAT_SENSE && VBAT_INA219
-                {ADDR_INA219, "INA219 battery monitor"},
 #endif
     };
     for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
@@ -69,17 +65,9 @@ static void test_i2c(void) {
         if (sensors_probe(want[i].addr)) result(name, "PASS", "%s answers at 0x%02X", want[i].name, want[i].addr);
         else result(name, "FAIL", "%s not answering at 0x%02X: check its 4 wires and 3V3", want[i].name, want[i].addr);
     }
-    // The bottom compass: a GY-271 can carry any of three chips, each at its own address
-    sensors_body_reinit();
-    if (!BODY_COMPASS)
-        result("i2c0.compass", "SKIP", "bottom compass off (BODY_COMPASS 0)");
-    else if (sensors.body_chip)
-        result("i2c0.compass", "PASS", "bottom compass (J18/J19) answers: %s at 0x%02X", sensors.body_chip, sensors.body_addr);
-    else
-        result("i2c0.compass", "FAIL", "bottom compass (GY-271, J18/J19) not answering at 0x0D, 0x1E or 0x2C: check its 4 wires and 3V3");
     // Anything else on the bus is a surprise: a second board at the wrong address, or a short
     for (int a = 0x08; a < 0x78; a++) {
-        bool known = sensors.body_addr && a == sensors.body_addr;
+        bool known = false;
         for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) known |= want[i].addr == a;
         if (!known && sensors_probe((uint8_t)a)) result("i2c0.extra", "WARN", "something unexpected answers at 0x%02X", a);
     }
@@ -167,30 +155,17 @@ static void test_adc(const selftest_ctx_t *ctx) {
         result("adc", "FAIL", "ADS1115 not answering at 0x%02X: check VDD 3V3, GND, ADDR to GND, SDA/SCL on I2C0", ADDR_ADS);
         return;
     }
-    result("adc", "PASS", VBAT_SENSE && !VBAT_INA219 ? "ADS1115: battery A0, wings A1 (right) and A3 (left)"
+    result("adc", "PASS", VBAT_SENSE ? "ADS1115: battery A0, wings A1 (right) and A3 (left)"
                                      : "ADS1115: wings A1 (right) and A3 (left) (A0 not read)");
 #else
     const char *in_right = "GP27", *in_left = "GP28";
-    result("adc", "PASS", VBAT_SENSE && !VBAT_INA219 ? "Pico ADC: battery GP26, wings GP27 and GP28" : "Pico ADC: wings GP27 and GP28 (GP26 unused)");
+    result("adc", "PASS", VBAT_SENSE ? "Pico ADC: battery GP26, wings GP27 and GP28" : "Pico ADC: wings GP27 and GP28 (GP26 unused)");
 #endif
     float v = sensors.battery_ok ? sensors.vbat : 0.0f;
     if (!VBAT_SENSE) result("adc.battery", "SKIP", "not read: no divider fitted (VBAT_SENSE 0), watch the DROK display"); // [combined]
-#if VBAT_INA219
-    else if (!sensors.battery_ok) result("adc.battery", "FAIL", "INA219 not answering at 0x%02X: check VCC 3V3, GND, SDA/SCL on I2C0", ADDR_INA219);
-    else if (v < VBAT_PRESENT) result("adc.battery", "WARN", "%.2f V: no pack seen. Switch off, or the INA219's VIN+/VIN- not in the + lead", v);
-#else
     else if (v < VBAT_PRESENT) result("adc.battery", "WARN", "%.2f V: no battery, running on USB (or J1 pin 3 open)", v);
-#endif
     else if (v < VBAT_CUTOFF) result("adc.battery", "FAIL", "%.2f V: under the %.1f V cutoff, charge it", v, VBAT_CUTOFF);
-    else result("adc.battery", "PASS", "%.2f V (%d cells, %.2f V each)%s", v, BATTERY_CELLS, v / BATTERY_CELLS,
-                VBAT_INA219 ? ", INA219" : "");
-#if VBAT_INA219
-    // Motor off, servos limp: the satellite should draw roughly 0.1-0.3 A. Negative means VIN+ and VIN- are swapped.
-    if (sensors.battery_ok && v >= VBAT_PRESENT) {
-        if (sensors.ibat < -0.02f) result("adc.current", "WARN", "%.3f A: negative, so VIN+ and VIN- are swapped (pack side goes to VIN+)", sensors.ibat);
-        else result("adc.current", "PASS", "%.3f A out of the pack, motor off", sensors.ibat);
-    }
-#endif
+    else result("adc.battery", "PASS", "%.2f V (%d cells, %.2f V each)", v, BATTERY_CELLS, v / BATTERY_CELLS);
     if (!sensors.solar_on) {
         result("adc.wings", "SKIP", "solar reading off: `solar on`, then test adc");
         return;
@@ -202,9 +177,6 @@ static void test_adc(const selftest_ctx_t *ctx) {
 }
 
 static void test_light(void) {
-    sensors_read_rear();
-    if (sensors.rear_ok) result("light.rear", "PASS", "%.0f lux", sensors.lux_rear);
-    else result("light.rear", "FAIL", "rear BH1750 (J6) not answering");
     // the front pair are on core 1's bus: use what it last read
     if (motor.right_ok) result("light.front_right", "PASS", "%.0f lux", motor.lux_right);
     else result("light.front_right", "FAIL", "front right BH1750 (J8, 0x5C on I2C1: ADDR to 3V3?) not answering");
@@ -229,42 +201,6 @@ static void test_encoders(void) {
         result("enc.wheel", "FAIL", "wheel AS5600 (J7/J16, I2C1) not answering");
     else
         judge_magnet("enc.wheel", motor.enc_status, motor.enc_agc, motor.enc_magnitude, NAN); // read again every second
-    // bottom compass (GY-271) on this core's bus: a few readings, to see the field's size and steadiness
-    if (!BODY_COMPASS) {
-        result("enc.body", "SKIP", "bottom compass off (BODY_COMPASS 0)");
-        return;
-    }
-    if (!sensors.body_chip && !sensors_body_reinit()) {
-        result("enc.body", "FAIL", "bottom compass (GY-271, J18/J19, I2C0) not answering");
-        return;
-    }
-    bool over = false;
-    float lo = 1e9f, hi = 0;
-    int got = 0;
-    for (int i = 0; i < 10; i++) {
-        sensors_read_body();
-        if (sensors.body_ok) {
-            got++;
-            over |= sensors.body_saturated;
-            lo = fminf(lo, sensors.body_gauss);
-            hi = fmaxf(hi, sensors.body_gauss);
-        }
-        wait_ms(20);
-    }
-    char at[40] = ", not calibrated: run calbody";
-    if (sensors.body_cal) snprintf(at, sizeof at, ", angle %.1f deg", sensors.body_angle * RAD_TO_DEG);
-    if (got == 0)
-        result("enc.body", "FAIL", "%s found at start but gives no readings now", sensors.body_chip);
-    else if (over)
-        result("enc.body", "FAIL", "%s maxed out (over 8 gauss): magnet too close, it needs about 18 mm or more",
-               sensors.body_chip);
-    else if (hi < 1.0f)
-        result("enc.body", "WARN", "%s sees only %.2f gauss, about Earth's field: is the magnet in place?%s",
-               sensors.body_chip, hi, at);
-    else if (!sensors.body_cal)
-        result("enc.body", "WARN", "%s sees %.2f gauss%s", sensors.body_chip, hi, at);
-    else
-        result("enc.body", "PASS", "%s sees %.2f gauss (steady to %.2f)%s", sensors.body_chip, hi, hi - lo, at);
 }
 
 static void test_oled(void) {
@@ -280,26 +216,6 @@ static void test_oled(void) {
     for (int p = 0; p < 8; p++) oled_send_page(frame, p);
     wait_ms(700);
     result("oled", "LOOK", "the screen should have gone all white, then a fine checkerboard");
-}
-
-static void test_led(void) {
-    for (int i = 0; i < 3; i++) {
-        gpio_put(PIN_LED, 1);
-        wait_ms(250);
-        gpio_put(PIN_LED, 0);
-        wait_ms(250);
-    }
-    result("led", "LOOK", "status LED (D2, GP8) should have blinked 3 times");
-}
-
-static void test_buzzer(void) {
-    for (int i = 0; i < 3; i++) {
-        gpio_put(PIN_BUZZER, BUZZER_ON);
-        wait_ms(120);
-        gpio_put(PIN_BUZZER, !BUZZER_ON);
-        wait_ms(200);
-    }
-    result("buzzer", "LOOK", "3 short beeps (GP14). Silent but beeping between? Flip BUZZER_ON in config.h");
 }
 
 static void test_driver(const selftest_ctx_t *ctx) {
@@ -502,8 +418,6 @@ bool selftest_run(const char *which, const selftest_ctx_t *ctx) {
     RUN("driver", test_driver(ctx));
     RUN("wifi", test_wifi());
     RUN("oled", test_oled());
-    RUN("led", test_led());
-    RUN("buzzer", test_buzzer());
 #undef RUN
     if (!strcmp(which, "servos")) known = true, test_servos(ctx);
     if (!strcmp(which, "wheel")) known = true, test_wheel(ctx);
@@ -514,6 +428,6 @@ bool selftest_run(const char *which, const selftest_ctx_t *ctx) {
 }
 
 void selftest_list(void) {
-    printf("tests: all (nothing moves), i2c, imu, adc, light, enc, driver, wifi, oled, led, buzzer; "
+    printf("tests: all (nothing moves), i2c, imu, adc, light, enc, driver, wifi, oled; "
            "moving: servos, wheel, phases (steps the field round one turn)\n");
 }

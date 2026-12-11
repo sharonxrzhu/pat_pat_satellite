@@ -47,14 +47,13 @@ SILENT_S = 5.0  # with telemetry on, this long without a byte means the link die
 LOGS = HERE / "logs"
 SUNCAL_N = 41  # entries in the satellite's light angle table (pointing.h)
 CAL_FILE = HERE / "calibration.json"  # Calibration tab: light gains, gyro scale; sent back with `set` on connect
-CAL_NAMES = ("gain_left", "gain_right", "gain_rear", "gyro_scale", "servo_r_center", "servo_l_center",
-             "servo_r_scale", "servo_l_scale", "servo_r_sign", "servo_l_sign")
+CAL_NAMES = ("gain_left", "gain_right", "gyro_scale", "servo_r_center", "servo_l_center",
+             "servo_r_scale", "servo_l_scale", "servo_r_sign", "servo_l_sign", "wing_amb_r", "wing_amb_l", "wing_full_r", "wing_full_l")
 PARTS_FILE = HERE / "parts.json"  # Health page on/off switches, resent with `part <name> on|off` on connect
-BODY_CAL_FILE = HERE / "body_cal.txt"  # the bottom compass's last calibration, sent back to the satellite on connect
 
 TELE_COLUMNS = ["t", "mode", "point", "motor", "fault", "sun", "gyro", "wheel", "cmd", "volts", "lux_left",
-                "lux_right", "lux_rear", "wing_uw_r", "wing_uw_l", "wing_mv_r", "wing_mv_l", "wing_deg_r",
-                "wing_deg_l", "vbat", "body", "loop_us", "late", "mood", "body_cal", "body_g", "turn", "tired",
+                "lux_right", "wing_uw_r", "wing_uw_l", "wing_mv_r", "wing_mv_l", "wing_deg_r",
+                "wing_deg_l", "vbat", "loop_us", "late", "mood", "turn", "tired",
            "touch", "servo_us_r", "servo_us_l", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "imu_c",
                 "aim", "sun_rate", "yaw", "suncal", "station_time", "heading", "target"]
 
@@ -320,7 +319,6 @@ class Link:
             self.emit("status", {"connected": True, "via": self.port.name})
             self.info(f"connected over {self.port.name}")
             self.send(f"tele on {self.args.hz or (5 if self.args.ble else 10)}")
-            self.send_body_cal()
             self.send_cal()
             self.send_parts()
             self.send("status")
@@ -378,18 +376,16 @@ class Link:
             self.state["tele"] = t
             self.emit("tele", t)
             row = [t.get("t"), t.get("mode"), t.get("point"), t.get("motor"), t.get("fault"), t.get("sun"),
-                   t.get("gyro"), t.get("wheel"), t.get("cmd"), t.get("volts"), *t.get("lux", [None] * 3),
+                   t.get("gyro"), t.get("wheel"), t.get("cmd"), t.get("volts"), *t.get("lux", [None] * 2),
                    *t.get("wing_uw", [None] * 2), *t.get("wing_mv", [None] * 2), *t.get("wing_deg", [None] * 2),
-                   t.get("vbat"), t.get("body"), t.get("loop_us"), t.get("late"), t.get("mood"), t.get("body_cal"),
-                   t.get("body_g"), t.get("turn"), t.get("tired"), t.get("touch"), *t.get("servo_us", [None] * 2),
+                   t.get("vbat"), t.get("loop_us"), t.get("late"), t.get("mood"), t.get("turn"), t.get("tired"),
+                   t.get("touch"), *t.get("servo_us", [None] * 2),
                    *t.get("acc", [None] * 3), *t.get("gxy", [None] * 2), t.get("imu_c"),
                    t.get("aim"), t.get("sun_rate"), t.get("yaw"), t.get("suncal"), f"{time.time():.2f}",
                    t.get("heading"), t.get("target")]
             self.csv.write(",".join("" if v is None else str(v) for v in row) + "\n")
             return
         self.log.write(f"{datetime.now().isoformat(timespec='seconds')} < {line}\n")
-        if line.startswith("BODYCAL v1 "):
-            self.save_body_cal(line)
         m = re.fullmatch(r"part (\w+) (on|off)", line.strip())
         if m:
             self.save_part(m.group(1), m.group(2) == "on")
@@ -500,27 +496,6 @@ class Link:
         parts[name] = on
         PARTS_FILE.write_text(json.dumps(parts, indent=2) + "\n")
 
-    def send_body_cal(self):
-        """The satellite forgets its compass calibration at power-off, so give it the last one each time we connect."""
-        try:
-            line = BODY_CAL_FILE.read_text().strip()
-        except OSError:
-            return
-        if line.startswith("BODYCAL v1 "):
-            self.send("bodycal " + line[len("BODYCAL v1 "):])
-
-    def save_body_cal(self, line):
-        if self.port and "127.0.0.1" in self.port.name:  # the pretend satellite: its numbers would mislead the real one
-            self.info("body angle calibration from the pretend satellite, not saved")
-            return
-        try:
-            if BODY_CAL_FILE.exists() and BODY_CAL_FILE.read_text().strip() == line.strip():
-                return
-            BODY_CAL_FILE.write_text(line.strip() + "\n")
-            self.info(f"body angle calibration saved to {BODY_CAL_FILE.relative_to(HERE.parent)}; it is sent back on each connect")
-        except OSError as e:
-            self.info(f"could not save the body angle calibration: {e}")
-
     def flash(self):
         """Send the latest build over Wi-Fi (tools/flash_wifi.py), with its output in the console."""
         if getattr(self, "flashing", False):
@@ -579,7 +554,7 @@ def make_handler(link):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path in ("/", "/index.html", "/controller", "/health", "/calibration"):
+            if self.path in ("/", "/index.html", "/controller", "/health", "/tests", "/calibration"):
                 # read each time, so a changed page shows on reload without restarting the station
                 self.send_body((HERE / "web" / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/cal":

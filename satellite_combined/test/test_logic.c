@@ -65,7 +65,7 @@ static void plant_step(plant_t *p, float volts, float dt) {
 }
 
 typedef struct {
-    float left, right, rear;
+    float left, right;
 } lights_t;
 
 // Each sensor sees the bulb by a cosine, plus even room light, then rounds to whole counts.
@@ -80,7 +80,6 @@ static lights_t lights(float sun_angle_from_nose, float sun, float room) {
     lights_t l = {
         one_light(sun_angle_from_nose - 45 * DEG, sun, room),
         one_light(sun_angle_from_nose + 45 * DEG, sun, room),
-        REAR_LIGHT ? one_light(sun_angle_from_nose - PI_F, sun, room) : 0.0f, // the build has no rear sensor
     };
     return l;
 }
@@ -142,7 +141,7 @@ static run_t fly(float start_deg, float seconds, plant_t p, float sun, float roo
                 heading_est += g * 0.01f;
                 wheel_cmd = pointing_step_angle(&ctl, wrap_pi(sun_angle - heading_est), g, 0.01f);
             } else {
-                wheel_cmd = pointing_step(&ctl, seen.left, seen.right, seen.rear, g, 0.01f);
+                wheel_cmd = pointing_step(&ctl, seen.left, seen.right, g, 0.01f);
             }
         }
         plant_step(&p, volts, dt);
@@ -274,17 +273,10 @@ static void test_sun(void) {
     printf("sun angle\n");
     for (float a = -40; a <= 40; a += 5) {
         float l = cosf((a - 45) * DEG) * 3000, r = cosf((a + 45) * DEG) * 3000;
-        sun_t s = sun_estimate(l, r, 0, DARK_LUX);
+        sun_t s = sun_estimate(l, r, DARK_LUX);
         CHECK(s.view == SUN_AHEAD && fabsf(s.error / DEG - a) < 0.1f, "%f gives %f", a, s.error / DEG);
-        // With room light on all three, the rear sensor takes it back off
-        sun_t s2 = sun_estimate(l + 200, r + 200, 200, DARK_LUX);
-        CHECK(fabsf(s2.error / DEG - a) < 0.1f, "with room light %f gives %f", a, s2.error / DEG);
     }
-    CHECK(sun_estimate(10, 12, 9, DARK_LUX).view == SUN_NONE, "dark room");
-    sun_t b = sun_estimate(800, 100, 2000, DARK_LUX);
-    CHECK(b.view == SUN_BEHIND && b.error > 0, "behind, left brighter");
-    b = sun_estimate(100, 800, 2000, DARK_LUX);
-    CHECK(b.view == SUN_BEHIND && b.error < 0, "behind, right brighter");
+    CHECK(sun_estimate(10, 12, DARK_LUX).view == SUN_NONE, "dark room");
 }
 
 // The flashlight calibration (pointing.h): a sensor pair that is nothing like the ideal one in sun_estimate, tilted
@@ -309,30 +301,31 @@ static void test_suncal(void) {
         for (float bright = 100; bright <= 10000; bright *= 4) { // near and far: brightness must not matter
             float l = bright * powf(fmaxf(0, cosf((a - 35) * DEG)), 1.6f) + 150;
             float r = 0.8f * bright * powf(fmaxf(0, cosf((a + 35) * DEG)), 1.6f) + 90;
-            sun_t s = sun_estimate(l, r, 0, DARK_LUX);
+            sun_t s = sun_estimate(l, r, DARK_LUX);
             float e = fabsf(s.error / DEG - a);
             if (e > worst) worst = e;
             CHECK(s.view == SUN_AHEAD && e < 2.0f, "%.1f deg at %.0f lux reads %.2f", a, bright, s.error / DEG);
         }
     printf("  worst error -50..50 deg, 100 to 6400 lux: %.2f deg\n", worst);
-    CHECK(sun_estimate(160, 95, 0, DARK_LUX).view == SUN_NONE, "room light only: no sun");
-    sun_t edge = sun_estimate(3000, 90, 0, DARK_LUX);
+    CHECK(sun_estimate(160, 95, DARK_LUX).view == SUN_NONE, "room light only: no sun");
+    sun_t edge = sun_estimate(3000, 90, DARK_LUX);
     CHECK(edge.view == SUN_AHEAD && fabsf(edge.error / DEG - 55) < 0.5f, "only the left sees it: the left edge, %.1f", edge.error / DEG);
-    edge = sun_estimate(150, 3000, 0, DARK_LUX);
+    edge = sun_estimate(150, 3000, DARK_LUX);
     CHECK(fabsf(edge.error / DEG + 55) < 0.5f, "only the right sees it: the right edge, %.1f", edge.error / DEG);
-    sun_t b = sun_estimate(800, 300, 2000, DARK_LUX);
-    CHECK(b.view == SUN_BEHIND && b.error > 0, "behind, left brighter");
     CHECK(suncal_angle(NAN) == suncal.ang[0], "NaN rho does not leak out");
     suncal.on = false;
-    sun_t old = sun_estimate(cosf(-35 * DEG) * 3000, cosf(55 * DEG) * 3000, 0, DARK_LUX);
+    sun_t old = sun_estimate(cosf(-35 * DEG) * 3000, cosf(55 * DEG) * 3000, DARK_LUX);
     CHECK(fabsf(old.error / DEG - 10) < 0.1f, "off: back to the uncalibrated angle, %.2f", old.error / DEG);
 }
 
 // The tracker (pointing.c) on its own: body still apart from a gyro bias, a dim flashlight (100 lux over a 50 lux
 // room, like the bench) read in the BH1750's 4 lux steps, moving at 3 deg/s. The tracked angle must be steadier
-// than the raw one, keep up with the light, and learn its rate.
+// than the raw one, keep up with the light, and learn its rate. The 50 lux room is taken off by the flashlight
+// calibration, as on the satellite (before 2026-12-11 the test let the rear sensor, now removed, take it off).
+static void calibrate_for(float room);
 static void test_track(void) {
     printf("tracker: dim moving light, 4 lux steps\n");
+    calibrate_for(50);
     pointing_cfg_t cfg = default_cfg();
     pointing_t p;
     pointing_init(&p, &cfg);
@@ -342,7 +335,7 @@ static void test_track(void) {
         float t = i * 0.01f, a = (-15.0f + 3.0f * t) * DEG;
         float l = roundf((100 * fmaxf(0, cosf(a - 45 * DEG)) + 50 + noise(1)) / 4) * 4;
         float r = roundf((100 * fmaxf(0, cosf(a + 45 * DEG)) + 50 + noise(1)) / 4) * 4;
-        pointing_step(&p, l, r, 50, 0.002f, 0.01f);
+        pointing_step(&p, l, r, 0.002f, 0.01f);
         if (t > 2) {
             float er = (p.sun.error - a) / DEG, ea = (p.aim - a) / DEG;
             sum_raw += er * er, sum_aim += ea * ea, n++;
@@ -358,13 +351,14 @@ static void test_track(void) {
 
     // A jump (the flashlight moved): it starts again from the new reading
     pointing_init(&p, &cfg);
-    for (int i = 0; i < 100; i++) pointing_step(&p, 150, 150, 50, 0, 0.01f);
+    for (int i = 0; i < 100; i++) pointing_step(&p, 150, 150, 0, 0.01f);
     float l = 100 * cosf(50 * DEG - 45 * DEG) + 50, r = 100 * fmaxf(0, cosf(50 * DEG + 45 * DEG)) + 50;
-    pointing_step(&p, l, r, 50, 0, 0.01f);
+    pointing_step(&p, l, r, 0, 0.01f);
     CHECK(fabsf(p.aim / DEG - p.sun.error / DEG) < 0.01f && p.sun_rate == 0, "after a 50 deg jump the tracker restarts (%.1f)", p.aim / DEG);
     // Dark: forgotten
-    pointing_step(&p, 10, 10, 10, 0, 0.01f);
+    pointing_step(&p, 10, 10, 0, 0.01f);
     CHECK(!p.tracking && p.sun_rate == 0, "dark: tracker stops");
+    suncal.on = false;
 }
 
 static void report(const char *name, run_t r) {
@@ -399,12 +393,12 @@ static const scenario_t scenarios[] = {
 };
 
 // The flashlight calibration for the simulated sensors (cosines 45 deg either side, so rho = tan(angle)), as the
-// station sends it on connect. With no rear sensor the satellite can't tell room light from a light ahead without it.
+// station sends it on connect. Without it the satellite can't tell room light from a light ahead.
 static void calibrate_for(float room) {
     for (int i = 0; i < SUNCAL_N; i++) suncal.ang[i] = atanf(-1 + 2.0f * i / (SUNCAL_N - 1));
     suncal.room[0] = suncal.room[1] = room;
     suncal.min = 20;
-    suncal.on = !REAR_LIGHT;
+    suncal.on = true;
 }
 
 // Angle mode (`angle <deg>`): turn to a heading from the gyro alone and hold it, on the same plants
@@ -484,6 +478,7 @@ static wing_cfg_t wing_cfg(void) {
                         .start_step_deg = WING_START_STEP_DEG,
                         .min_step_deg = WING_MIN_STEP_DEG, .max_step_deg = WING_MAX_STEP_DEG,
                         .period_s = WING_PERIOD_S, .settle_s = WING_SETTLE_S, .dark_uw = WING_DARK_UW,
+                        .sweep_period_s = WING_SWEEP_PERIOD_S, .sweep_settle_s = WING_SWEEP_SETTLE_S,
                         .noise = WING_NOISE};
 }
 
@@ -505,6 +500,34 @@ static wing_run_t fly_wing(float sun, float sun2, float switch_s, float peak_uw,
         if (t > seconds - 10.0f) { // the last 10 s
             travel += fabsf(cmd - last_cmd); // (was after last_cmd = cmd, so it always added 0)
             float e = fabsf(actual - fmaxf(-WING_LIMIT_DEG, fminf(WING_LIMIT_DEG, light)));
+            sum += e;
+            n++;
+            if (e > worst) worst = e;
+        }
+        last_cmd = cmd;
+    }
+    return (wing_run_t){sum / (float)n, worst, actual, travel};
+}
+
+// A cell read as volts: room light underneath, the light's share on top, ADC jitter in mV. Ambient calibrated.
+static wing_run_t fly_wing_room(float sun, float room_mv, float light_mv, float jitter_mv, float seconds) {
+    wing_cfg_t cfg = wing_cfg();
+    cfg.dark_uw = WING_DARK_MV;
+    cfg.noise_abs = WING_NOISE_MV;
+    wing_t w;
+    wing_init(&w, &cfg);
+    w.ambient = room_mv;
+    wing_start(&w);
+    float actual = 0.0f, dt = 1.0f / POINT_HZ, sum = 0.0f, worst = 0.0f, travel = 0.0f, last_cmd = 0.0f;
+    int n = 0;
+    for (float t = 0.0f; t < seconds; t += dt) {
+        float p = room_mv + light_mv * fmaxf(0.0f, cosf((actual - sun) * DEG)) + noise(jitter_mv);
+        float cmd = wing_step(&w, p, dt);
+        float slew = 500.0f * dt;
+        actual += fmaxf(-slew, fminf(slew, cmd - actual));
+        if (t > seconds - 10.0f) {
+            travel += fabsf(cmd - last_cmd);
+            float e = fabsf(actual - fmaxf(-WING_LIMIT_DEG, fminf(WING_LIMIT_DEG, sun)));
             sum += e;
             n++;
             if (e > worst) worst = e;
@@ -540,6 +563,17 @@ static void test_wings(void) {
               "seed %d: light past the end stop, wing at %.1f deg", seed, past.final_angle);
         wing_run_t dark = fly_wing(50.0f, 50.0f, 1e9f, WING_DARK_UW * 0.5f, 0.005f, 20.0f);
         CHECK(dark.travel_last < 0.01f, "seed %d: dark, but the wing kept moving (%.1f deg)", seed, dark.travel_last);
+        // WING_DIRECT: the cell's own volts, big room light underneath (2000 mV) and only 300 mV more from the
+        // light. With the room calibrated off and the 5 mV floor it still finds the light.
+        for (size_t i = 0; i < sizeof suns / sizeof suns[0]; i++) {
+            wing_run_t mv = fly_wing_room(suns[i], 2000.0f, 300.0f, 3.0f, 40.0f);
+            if (seed == 0) printf("  cell volts, room 2000 mV + 300 mV of light at %+4.0f deg: mean off %4.1f worst %4.1f\n",
+                                  suns[i], mv.mean_err, mv.worst_err);
+            CHECK(mv.mean_err < 8.0f, "room-light wing, light %.0f seed %d: %.1f deg off on average", suns[i], seed, mv.mean_err);
+        }
+        wing_run_t room_only = fly_wing_room(50.0f, 2000.0f, 0.0f, 3.0f, 20.0f);
+        CHECK(room_only.travel_last < 0.01f, "seed %d: room light only, but the wing kept moving (%.1f deg)", seed,
+              room_only.travel_last);
     }
 }
 

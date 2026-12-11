@@ -15,7 +15,6 @@ add_executable(satellite
     src/motor_n20.c     # the wheel as an N20 on a DRV8833 (WHEEL_N20 1)
     src/sensors.c
     src/foc_math.c
-    src/compass.c
     src/pointing.c
     src/eyes.c
     src/servos.c

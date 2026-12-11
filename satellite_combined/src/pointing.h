@@ -6,20 +6,18 @@
 #include <stdbool.h>
 
 typedef enum {
-    SUN_NONE,   // too dark to see anything
-    SUN_BEHIND, // the rear sensor is the brightest
-    SUN_AHEAD,  // error is a real angle
+    SUN_NONE,  // too dark to see anything
+    SUN_AHEAD, // error is a real angle
 } sun_view_t;
 
 typedef struct {
     sun_view_t view;
-    float error; // rad, sign is still usable when the sun is behind
+    float error; // rad
 } sun_t;
 
 // `left` and `right` sit 45 degrees either side of the nose, so for a bare bulb they read cos(a - 45)
-// and cos(a + 45). atan2 of their difference over their sum gives back the angle a. The rear sensor
-// reads room light whenever the bulb is in front, so it gets taken off both.
-sun_t sun_estimate(float left, float right, float rear, float dark_lux);
+// and cos(a + 45). atan2 of their difference over their sum gives back the angle a.
+sun_t sun_estimate(float left, float right, float dark_lux);
 
 // The flashlight calibration from the station's Calibration tab, which replaces the atan2 above when loaded.
 // With the room light taken off each sensor, rho = (L - R) / (L + R) goes from -1 (only the right one sees it)
@@ -102,7 +100,7 @@ void pointing_init(pointing_t *p, const pointing_cfg_t *cfg);
 void pointing_reset(pointing_t *p, float wheel_speed);
 
 // One control step. `gyro` is the body rate, rad/s. Returns the wheel speed to ask for.
-float pointing_step(pointing_t *p, float left, float right, float rear, float gyro, float dt);
+float pointing_step(pointing_t *p, float left, float right, float gyro, float dt);
 
 // The same controller steering on an angle error that is already known, rad (+ = turn anticlockwise): a heading from
 // the gyro in angle mode (`angle <deg>`), instead of the sun from the light sensors.
