@@ -17,6 +17,7 @@
 
 static int checks, failed;
 static bool trace;
+static bool fly_angle; // fly(): steer on a heading from the gyro (angle mode) instead of the lights
 #define CHECK(ok, ...) do { checks++; if (!(ok)) { failed++; printf("  FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static float noise(float size) {
@@ -78,7 +79,7 @@ static lights_t lights(float sun_angle_from_nose, float sun, float room) {
     lights_t l = {
         one_light(sun_angle_from_nose - 45 * DEG, sun, room),
         one_light(sun_angle_from_nose + 45 * DEG, sun, room),
-        one_light(sun_angle_from_nose - PI_F, sun, room),
+        REAR_LIGHT ? one_light(sun_angle_from_nose - PI_F, sun, room) : 0.0f, // the build has no rear sensor
     };
     return l;
 }
@@ -113,7 +114,7 @@ static run_t fly(float start_deg, float seconds, plant_t p, float sun, float roo
     run_t r = {0, 0, 0, 0, 0};
     const float dt = 0.0005f;
     long steps = (long)(seconds / dt);
-    float out_since = 0;
+    float out_since = 0, heading_est = 0;
     for (long i = 0; i < steps; i++) {
         float t = (float)i * dt;
         float err = wrap_pi(sun_angle + sun_drift * t - p.heading);
@@ -126,7 +127,12 @@ static run_t fly(float start_deg, float seconds, plant_t p, float sun, float roo
         }
         if (i % 20 == 0) { // 100 Hz pointing
             float g = roundf((p.body + gyro_bias + noise(0.004f)) * 57.3f * 131.0f) / (57.3f * 131.0f);
-            wheel_cmd = pointing_step(&ctl, seen.left, seen.right, seen.rear, g, 0.01f);
+            if (fly_angle) { // angle mode: the firmware adds the gyro up, bias and all, and steers to the target
+                heading_est += g * 0.01f;
+                wheel_cmd = pointing_step_angle(&ctl, wrap_pi(sun_angle - heading_est), g, 0.01f);
+            } else {
+                wheel_cmd = pointing_step(&ctl, seen.left, seen.right, seen.rear, g, 0.01f);
+            }
         }
         plant_step(&p, volts, dt);
         if (trace && i % 200 == 0)
@@ -269,6 +275,86 @@ static void test_sun(void) {
     CHECK(b.view == SUN_BEHIND && b.error < 0, "behind, right brighter");
 }
 
+// The flashlight calibration (pointing.h): a sensor pair that is nothing like the ideal one in sun_estimate, tilted
+// 35 deg with a sharper cos^1.6 view and the right one 20 % weaker. The table is made the way the station makes it:
+// the angle each rho means, here worked out by bisection on the model instead of from flashlight readings.
+static float cal_rho(float a) {
+    float l = powf(fmaxf(0, cosf((a - 35) * DEG)), 1.6f), r = 0.8f * powf(fmaxf(0, cosf((a + 35) * DEG)), 1.6f);
+    return (l - r) / (l + r);
+}
+static void test_suncal(void) {
+    printf("calibrated sun angle\n");
+    for (int i = 0; i < SUNCAL_N; i++) {
+        float rho = -1 + 2.0f * i / (SUNCAL_N - 1), lo = -55, hi = 55; // both see it from -55 to +55
+        for (int k = 0; k < 40; k++) { float m = (lo + hi) / 2; if (cal_rho(m) < rho) lo = m; else hi = m; }
+        float a = (lo + hi) / 2;
+        suncal.ang[i] = a * DEG; // past the edge only one sensor sees it: the station holds the edge there too
+    }
+    suncal.room[0] = 150, suncal.room[1] = 90, suncal.min = 20;
+    suncal.on = true;
+    float worst = 0;
+    for (float a = -50; a <= 50; a += 2.5f)
+        for (float bright = 100; bright <= 10000; bright *= 4) { // near and far: brightness must not matter
+            float l = bright * powf(fmaxf(0, cosf((a - 35) * DEG)), 1.6f) + 150;
+            float r = 0.8f * bright * powf(fmaxf(0, cosf((a + 35) * DEG)), 1.6f) + 90;
+            sun_t s = sun_estimate(l, r, 0, DARK_LUX);
+            float e = fabsf(s.error / DEG - a);
+            if (e > worst) worst = e;
+            CHECK(s.view == SUN_AHEAD && e < 2.0f, "%.1f deg at %.0f lux reads %.2f", a, bright, s.error / DEG);
+        }
+    printf("  worst error -50..50 deg, 100 to 6400 lux: %.2f deg\n", worst);
+    CHECK(sun_estimate(160, 95, 0, DARK_LUX).view == SUN_NONE, "room light only: no sun");
+    sun_t edge = sun_estimate(3000, 90, 0, DARK_LUX);
+    CHECK(edge.view == SUN_AHEAD && fabsf(edge.error / DEG - 55) < 0.5f, "only the left sees it: the left edge, %.1f", edge.error / DEG);
+    edge = sun_estimate(150, 3000, 0, DARK_LUX);
+    CHECK(fabsf(edge.error / DEG + 55) < 0.5f, "only the right sees it: the right edge, %.1f", edge.error / DEG);
+    sun_t b = sun_estimate(800, 300, 2000, DARK_LUX);
+    CHECK(b.view == SUN_BEHIND && b.error > 0, "behind, left brighter");
+    CHECK(suncal_angle(NAN) == suncal.ang[0], "NaN rho does not leak out");
+    suncal.on = false;
+    sun_t old = sun_estimate(cosf(-35 * DEG) * 3000, cosf(55 * DEG) * 3000, 0, DARK_LUX);
+    CHECK(fabsf(old.error / DEG - 10) < 0.1f, "off: back to the uncalibrated angle, %.2f", old.error / DEG);
+}
+
+// The tracker (pointing.c) on its own: body still apart from a gyro bias, a dim flashlight (100 lux over a 50 lux
+// room, like the bench) read in the BH1750's 4 lux steps, moving at 3 deg/s. The tracked angle must be steadier
+// than the raw one, keep up with the light, and learn its rate.
+static void test_track(void) {
+    printf("tracker: dim moving light, 4 lux steps\n");
+    pointing_cfg_t cfg = default_cfg();
+    pointing_t p;
+    pointing_init(&p, &cfg);
+    float sum_raw = 0, sum_aim = 0, worst_aim = 0;
+    int n = 0;
+    for (int i = 0; i < 1000; i++) { // 10 s at 100 Hz
+        float t = i * 0.01f, a = (-15.0f + 3.0f * t) * DEG;
+        float l = roundf((100 * fmaxf(0, cosf(a - 45 * DEG)) + 50 + noise(1)) / 4) * 4;
+        float r = roundf((100 * fmaxf(0, cosf(a + 45 * DEG)) + 50 + noise(1)) / 4) * 4;
+        pointing_step(&p, l, r, 50, 0.002f, 0.01f);
+        if (t > 2) {
+            float er = (p.sun.error - a) / DEG, ea = (p.aim - a) / DEG;
+            sum_raw += er * er, sum_aim += ea * ea, n++;
+            if (fabsf(ea) > worst_aim) worst_aim = fabsf(ea);
+        }
+    }
+    float rms_raw = sqrtf(sum_raw / n), rms_aim = sqrtf(sum_aim / n);
+    printf("  raw angle off by %.2f deg rms, tracked %.2f rms (worst %.2f); sun rate learnt %.2f deg/s (+0.11 gyro bias)\n",
+           rms_raw, rms_aim, worst_aim, p.sun_rate / DEG);
+    CHECK(rms_aim < 0.6f * rms_raw, "tracked %.2f is not steadier than raw %.2f", rms_aim, rms_raw);
+    CHECK(worst_aim < 3.0f, "tracked angle %.2f deg off", worst_aim);
+    CHECK(fabsf(p.sun_rate / DEG - 3.11f) < 0.5f, "sun rate %.2f deg/s, should be about 3.1", p.sun_rate / DEG);
+
+    // A jump (the flashlight moved): it starts again from the new reading
+    pointing_init(&p, &cfg);
+    for (int i = 0; i < 100; i++) pointing_step(&p, 150, 150, 50, 0, 0.01f);
+    float l = 100 * cosf(50 * DEG - 45 * DEG) + 50, r = 100 * fmaxf(0, cosf(50 * DEG + 45 * DEG)) + 50;
+    pointing_step(&p, l, r, 50, 0, 0.01f);
+    CHECK(fabsf(p.aim / DEG - p.sun.error / DEG) < 0.01f && p.sun_rate == 0, "after a 50 deg jump the tracker restarts (%.1f)", p.aim / DEG);
+    // Dark: forgotten
+    pointing_step(&p, 10, 10, 10, 0, 0.01f);
+    CHECK(!p.tracking && p.sun_rate == 0, "dark: tracker stops");
+}
+
 static void report(const char *name, run_t r) {
     printf("  %-36s settled %5.1f s  final err %6.2f deg  peak wheel %5.0f rpm  final wheel %6.0f rpm\n", name, r.settle_s,
            r.final_err, r.peak_wheel, r.final_wheel);
@@ -300,10 +386,42 @@ static const scenario_t scenarios[] = {
     {"weak bulb, bright room", 60, 40, 1, 1, 5, 300, 100, 0, 10, 4},
 };
 
+// The flashlight calibration for the simulated sensors (cosines 45 deg either side, so rho = tan(angle)), as the
+// station sends it on connect. With no rear sensor the satellite can't tell room light from a light ahead without it.
+static void calibrate_for(float room) {
+    for (int i = 0; i < SUNCAL_N; i++) suncal.ang[i] = atanf(-1 + 2.0f * i / (SUNCAL_N - 1));
+    suncal.room[0] = suncal.room[1] = room;
+    suncal.min = 20;
+    suncal.on = !REAR_LIGHT;
+}
+
+// Angle mode (`angle <deg>`): turn to a heading from the gyro alone and hold it, on the same plants
+static void test_angle(void) {
+    printf("angle mode: steps to a heading from the gyro\n");
+    static const float to[] = {90, -45, 180, 20, 5, -2};
+    fly_angle = true;
+    for (int b = 0; b < 3; b++) {
+        float drag = b == 0 ? 1.0f : b == 1 ? 0.2f : 1.5f;
+        const char *bear = b == 0 ? "sealed" : b == 1 ? "seals out" : "50 % stiffer";
+        for (size_t i = 0; i < sizeof to / sizeof to[0]; i++) {
+            srand(99 + (unsigned)i);
+            run_t r = fly(to[i], 20, plant(1, drag, 5), 3000, 100, 0, false);
+            printf("  %-14s to %+5.0f deg: settled %4.1f s  final err %5.2f deg  peak wheel %4.0f rpm\n", bear, to[i],
+                   r.settle_s, r.final_err, r.peak_wheel);
+            // Long turns on sticky bearings fill the wheel and wait for it to wind down (the momentum limit): slower
+            float limit = b != 1 && fabsf(to[i]) > 60 ? 18.0f : 5.0f;
+            CHECK(r.settle_s < limit && fabsf(r.final_err) < 5, "angle %s to %.0f: settled %.1f s, %.2f deg off", bear, to[i],
+                  r.settle_s, r.final_err);
+        }
+    }
+    fly_angle = false;
+}
+
 static void test_closed_loop(void) {
     printf("closed loop on the Studio plant. Firmware numbers stay fixed, the plant changes\n");
     for (size_t i = 0; i < sizeof scenarios / sizeof scenarios[0]; i++) {
         const scenario_t *c = &scenarios[i];
+        calibrate_for(c->room);
         for (int seed = 0; seed < 5; seed++) {
             srand(4760 + (unsigned)seed * 17);
             run_t r = fly(c->start, c->seconds, plant(c->scale_i, c->drag, c->ohms), c->sun, c->room, c->drift, false);
@@ -312,7 +430,7 @@ static void test_closed_loop(void) {
             CHECK(fabsf(r.final_err) < c->err_limit, "%s seed %d ended %.1f deg off", c->name, seed, r.final_err);
             CHECK(r.peak_wheel < 2300, "%s seed %d wheel hit %.0f rpm", c->name, seed, r.peak_wheel);
         }
-    }
+    }    suncal.on = false;
 }
 
 
@@ -392,6 +510,7 @@ int main(int argc, char **argv) {
     if (argc > 1) { // test_logic <scenario number> prints one run in detail
         const scenario_t *c = &scenarios[atoi(argv[1])];
         trace = true;
+        calibrate_for(c->room);
         srand(4760);
         fly(c->start, c->seconds, plant(c->scale_i, c->drag, c->ohms), c->sun, c->room, c->drift, false);
         return 0;
@@ -402,6 +521,9 @@ int main(int argc, char **argv) {
     test_alignment();
     test_wheel_limit();
     test_sun();
+    test_suncal();
+    test_track();
+    test_angle();
     test_closed_loop();
     test_wings();
     printf("%d checks, %d failed\n", checks, failed);

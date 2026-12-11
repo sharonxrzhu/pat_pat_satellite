@@ -15,8 +15,46 @@
 #define MAX_PUSH 8.0f    // rad/s^2, the most the rate loop's memory can hold
 static float signf(float v);
 #define RATCHET_TO 0.9f  // of the wheel limit, on the far side: where a ratchet unload winds the wheel to
+// Tracker. Between light readings the sun's angle moves by the sun's own rate minus the body's (the gyro); each
+// reading pulls the estimate towards it. track_w sets how hard: lower is smoother but slower to notice a jump.
+// The second gain learns the sun's own rate from what the gyro can't explain, so a moving light is followed
+// instead of trailed. Critically damped, about 0.5 s to settle.
+float track_w = 3.0f;
+float kick_rpm = 0.0f; // set from KICK_RPM at start-up (main.c)
+#define KICK_WAIT 0.4f // s: the N20 takes about 0.2 s to get there, then the body either moves or doesn't
+#define KICK_RPM_TO_RAD 0.104719755f                  // rad/s, `set track_w` (pointing.h)
+#define TRACK_JUMP (40.0f * 0.0174533f) // rad: a reading this far from the estimate starts it again (light moved)
+#define TRACK_MAX_RATE 0.2f            // rad/s, about 11 deg/s: the fastest light it will believe
+#define TRACK_EDGE (0.5f * 0.0174533f) // rad: this near the calibrated edge, the reading only says "at least"
+#define LOCK_RATE 0.01f                // rad/s, about 0.6 deg/s: a sun moving faster than this is followed, not locked on
+
+suncal_t suncal;
+
+float suncal_angle(float rho) {
+    if (!(rho > -1.0f)) return suncal.ang[0]; // also NaN
+    if (rho >= 1.0f) return suncal.ang[SUNCAL_N - 1];
+    float x = (rho + 1.0f) * 0.5f * (SUNCAL_N - 1);
+    int i = (int)x;
+    if (i > SUNCAL_N - 2) i = SUNCAL_N - 2;
+    float f = x - i;
+    return suncal.ang[i] + f * (suncal.ang[i + 1] - suncal.ang[i]);
+}
+
+static sun_t sun_calibrated(float left, float right, float rear, float dark_lux) {
+    sun_t s = {SUN_NONE, 0.0f};
+    float l = left - suncal.room[0], r = right - suncal.room[1];
+    if (l < 0.0f) l = 0.0f;
+    if (r < 0.0f) r = 0.0f;
+    float front = left > right ? left : right;
+    bool behind = rear >= dark_lux && rear > front;
+    if (l + r < suncal.min && !behind) return s;
+    s.error = l + r > 0.0f ? suncal_angle((l - r) / (l + r)) : 0.0f;
+    s.view = behind ? SUN_BEHIND : SUN_AHEAD;
+    return s;
+}
 
 sun_t sun_estimate(float left, float right, float rear, float dark_lux) {
+    if (suncal.on) return sun_calibrated(left, right, rear, dark_lux);
     sun_t s = {SUN_NONE, 0.0f};
     float front = left > right ? left : right;
     if ((front > rear ? front : rear) < dark_lux) return s;
@@ -46,11 +84,44 @@ void pointing_reset(pointing_t *p, float wheel_speed) {
     p->last_error_sign = 1.0f;
     p->bleed = BLEED_START;
     p->unload_sign = 1.0f;
+    p->kick_wait = 0.0f;
+    p->stuck_s = 0.0f;
+    p->tracking = false;
+    p->aim = 0.0f;
+    p->sun_rate = 0.0f;
+}
+
+// Keeps p->aim and p->sun_rate (see TRACK_W). Only while the sun is ahead: behind or dark it starts again.
+static void track(pointing_t *p, float gyro, float dt) {
+    if (p->sun.view != SUN_AHEAD) {
+        p->tracking = false;
+        p->sun_rate = 0.0f;
+        p->aim = p->sun.error;
+        return;
+    }
+    float seen = p->sun.error;
+    if (!p->tracking || fabsf(seen - p->aim) > TRACK_JUMP) {
+        p->tracking = true;
+        p->aim = seen;
+        p->sun_rate = 0.0f;
+        return;
+    }
+    p->aim += (p->sun_rate - gyro) * dt;
+    float miss = seen - p->aim;
+    // Past the calibrated edge only one sensor sees the light and the reading holds at the edge: it only says the
+    // sun is at least that far out, so an estimate further out is left alone.
+    if (suncal.on) {
+        if (seen >= suncal.ang[SUNCAL_N - 1] - TRACK_EDGE && miss < 0.0f) miss = 0.0f;
+        if (seen <= suncal.ang[0] + TRACK_EDGE && miss > 0.0f) miss = 0.0f;
+    }
+    p->aim += 2.0f * track_w * miss * dt; // critically damped: gains 2 w and w^2
+    p->sun_rate = clampf(p->sun_rate + track_w * track_w * miss * dt, -TRACK_MAX_RATE, TRACK_MAX_RATE);
 }
 
 // Where unloading takes the wheel: down to UNLOAD_STOP, or with the ratchet across to the far side
 static bool unloaded(const pointing_t *p) {
     const pointing_cfg_t *c = &p->cfg;
+    if (kick_rpm > 0.0f) return fabsf(p->wheel_cmd) <= 0.25f * c->wheel_limit; // near rest: room to kick again
     if (c->ratchet) return p->wheel_cmd * p->unload_sign <= -RATCHET_TO * c->wheel_limit;
     return fabsf(p->wheel_cmd) <= UNLOAD_STOP * c->wheel_limit;
 }
@@ -73,16 +144,21 @@ static float choose_rate(pointing_t *p) {
     if (p->state == POINT_UNLOAD && !unloaded(p)) return 0.0f;
 
     if (p->sun.view == SUN_AHEAD) {
-        p->last_error_sign = signf(p->sun.error);
-        if (p->state == POINT_LOCKED && size < c->lock_leave) return 0.0f;
-        if (size < c->lock_enter) {
+        // Steer on the tracked angle, and turn with the sun when it moves (sun_rate) instead of trailing it
+        size = fabsf(p->aim);
+        bool still = fabsf(p->sun_rate) < LOCK_RATE;
+        p->last_error_sign = signf(p->aim);
+        if (p->state == POINT_LOCKED && size < c->lock_leave && fabsf(p->sun_rate) < 2.0f * LOCK_RATE) return 0.0f;
+        if (size < c->lock_enter && still) {
             p->state = POINT_LOCKED;
             return 0.0f;
         }
         p->state = POINT_TURN;
-        return clampf(c->kp_angle * p->sun.error, -c->max_rate, c->max_rate);
+        return clampf(p->sun_rate + c->kp_angle * p->aim, -c->max_rate, c->max_rate);
     }
 
+    // Lost it: look the way it went. With no rear sensor (REAR_LIGHT 0) that is the side it was last seen on.
+    if (p->state == POINT_TURN || p->state == POINT_LOCKED) p->search_dir = p->last_error_sign;
     p->state = POINT_SEARCH;
     if (p->sun.view == SUN_BEHIND) p->search_dir = signf(p->sun.error);
 
@@ -102,16 +178,35 @@ static void bleed_wheel(pointing_t *p, float gyro, float dt) {
     if (fabsf(gyro) > STUCK_RATE) p->bleed = p->bleed * 0.9f > BLEED_MIN ? p->bleed * 0.9f : BLEED_MIN;
     else p->bleed = clampf(p->bleed + BLEED_GROW * dt, 0.0f, p->cfg.bleed_rate);
     float step = p->bleed * dt;
-    float to = p->state == POINT_UNLOAD && p->cfg.ratchet ? -p->unload_sign * RATCHET_TO * p->cfg.wheel_limit : 0.0f;
+    float to = p->state == POINT_UNLOAD && p->cfg.ratchet && kick_rpm <= 0.0f ? -p->unload_sign * RATCHET_TO * p->cfg.wheel_limit : 0.0f;
     p->wheel_cmd -= clampf(p->wheel_cmd - to, -step, step);
 }
 
+static float steer(pointing_t *p, float gyro, float dt);
+
 float pointing_step(pointing_t *p, float left, float right, float rear, float gyro, float dt) {
+    p->sun = sun_estimate(left, right, rear, p->cfg.dark_lux);
+    track(p, gyro, dt);
+    return steer(p, gyro, dt);
+}
+
+float pointing_step_angle(pointing_t *p, float error, float gyro, float dt) {
+    p->sun.view = SUN_AHEAD;
+    p->sun.error = error;
+    p->tracking = true; // the gyro's heading is already smooth and exact: nothing to track
+    p->aim = error;
+    p->sun_rate = 0.0f; // the target stays put
+    return steer(p, gyro, dt);
+}
+
+// Angle error (p->aim) -> body rate -> wheel speed, the same for the sun and for a heading
+static float steer(pointing_t *p, float gyro, float dt) {
     const pointing_cfg_t *c = &p->cfg;
-    p->sun = sun_estimate(left, right, rear, c->dark_lux);
     p->rate_cmd = choose_rate(p);
 
-    bool may_unload = p->state == POINT_TURN || (c->ratchet && p->state == POINT_SEARCH);
+    // With kicks, the wheel sits near its limit right after one: there it just stays at the limit while the body
+    // moves, and the kick itself winds the wheel over when it has no room (steer). Unloading mid-turn stopped turns.
+    bool may_unload = kick_rpm <= 0.0f && (p->state == POINT_TURN || (c->ratchet && p->state == POINT_SEARCH));
     if (may_unload && fabsf(p->wheel_cmd) > UNLOAD_START * c->wheel_limit) start_unload(p);
 
     if (p->state == POINT_LOCKED || p->state == POINT_UNLOAD) {
@@ -124,7 +219,34 @@ float pointing_step(pointing_t *p, float left, float right, float rear, float gy
     // cancels the drag, which saves measuring the friction at all.
     float rate_error = p->rate_cmd - gyro;
     bool stuck = fabsf(gyro) < STUCK_RATE;
-    float growth = stuck ? STUCK_RAMP * signf(p->rate_cmd) : c->ki_rate * rate_error;
+
+    // Kick a stuck body free (see kick_rpm), then wait to see whether it went
+    // Only from a wheel near rest, and the wait runs its full length: a twitch mid-kick used to end it early and
+    // fire a second kick with no room, which unloaded (bench, 2026-12-10)
+    if (kick_rpm > 0.0f) {
+        if (p->kick_wait > 0.0f) {
+            p->kick_wait -= dt;
+            return p->wheel_cmd; // the wheel gets there and the body goes or not: steer after
+        }
+        float kick = kick_rpm * KICK_RPM_TO_RAD;
+        if (stuck && p->rate_cmd != 0.0f && fabsf(p->wheel_cmd) < 0.3f * c->wheel_limit) {
+            float dir = -signf(p->rate_cmd); // the wheel goes the other way
+            p->wheel_cmd = clampf(p->wheel_cmd + dir * kick, -c->wheel_limit, c->wheel_limit);
+            p->rate_integral = 0.0f;
+            p->kick_wait = KICK_WAIT;
+            p->stuck_s = 0.0f;
+            return p->wheel_cmd;
+        }
+        // Stuck with the wheel far from rest: after a while, wind it back to rest (slowly, the bearing holds) to
+        // kick again
+        p->stuck_s = stuck && p->rate_cmd != 0.0f ? p->stuck_s + dt : 0.0f;
+        if (p->stuck_s > 1.5f) {
+            p->stuck_s = 0.0f;
+            start_unload(p);
+            return p->wheel_cmd;
+        }
+    }
+    float growth = stuck && kick_rpm <= 0.0f ? STUCK_RAMP * signf(p->rate_cmd) : c->ki_rate * rate_error;
     p->rate_integral = clampf(p->rate_integral + growth * dt, -MAX_PUSH, MAX_PUSH);
 
     // Breaking free takes more push than staying moving. Going faster than asked means the push is

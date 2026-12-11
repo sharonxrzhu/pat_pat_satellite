@@ -19,7 +19,7 @@
 #include "patpat.h" // generated from patpat.gatt
 
 #define TX_SIZE 8192 // Bluetooth is slower than Wi-Fi: about 10-20 kB/s on a Mac
-#define RX_SIZE 256
+#define RX_SIZE 2048 // the station sends about 600 bytes at once on connect (calibration); 256 dropped the end
 // The station sends a blank line every 2 s. If nothing comes for this long, the Mac has gone without the link
 // closing (seen 2026-12-10: the satellite went on "connected", silent and not advertising), so hang up.
 #define STATION_SILENT_MS 10000

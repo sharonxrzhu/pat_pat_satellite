@@ -189,6 +189,7 @@
   .readouts b { display: block; font: 600 26px/1.1 var(--title); }
   .readouts span { font: 12px var(--sans); color: var(--muted); }
   #ctlChart { height: 200px; }
+  #angChart { height: 240px; width: 100%; display: block; }
   .kbd { font: 11px var(--mono); border: 1px solid #000; padding: 0 4px; border-radius: 3px; background: var(--grey-3); }
   .ctlsay { font: 13px/1.5 var(--mono); background: #111; color: #e8e8e8; padding: 8px 10px; min-height: 2.6em; margin-top: 12px; }
 
@@ -285,7 +286,7 @@
         <canvas id="dashArc" width="760" height="330" aria-label="The satellite from above, with the light's angle on an arc"></canvas>
         <p class="caption" id="dashArcNote">&nbsp;</p></div>
       <div class="card stat c3"><p class="label"><span>Sun error</span></p><span class="num" id="cSun">–</span><span class="unit">°</span>
-        <p class="caption">The firmware's: what it steers on (about ±45° at most)</p></div>
+        <p class="caption">What the satellite steers on: the flashlight calibration once saved, else about ±45° at most</p></div>
       <div class="card stat c3"><p class="label"><span>Light angle</span></p><span class="num" id="cLight">–</span><span class="unit" id="cLightUnit">°</span>
         <p class="caption" id="cLightNote">From the flashlight calibration</p></div>
       <div class="card stat c3"><p class="label"><span>Wheel</span></p><span class="num" id="cWheel">–</span><span class="unit">rpm</span>
@@ -435,6 +436,32 @@
           <span class="kbd">Esc</span> stop.</p>
         <div class="ctlsay" id="ctlSay">–</div>
       </div>
+      <div class="card c12">
+        <h3><span>Go to an angle (gyro)</span></h3>
+        <p class="caption" style="margin-top:0">The satellite turns to a heading and holds it, steering on the gyro alone: the same
+          controller that later steers on the light sensors. <b>Zero here</b> makes where it points now 0°. + is to the
+          left (anticlockwise). Turn controller mode off above first: its repeats take over. Calibrate the gyro first
+          (Calibration tab) or the heading drifts.</p>
+        <div class="ctl-row" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <button class="btn" onclick="angZero()">Zero here</button>
+          <button class="btn" onclick="angGo(-90)">−90°</button><button class="btn" onclick="angGo(-45)">−45°</button>
+          <button class="btn" onclick="angGo(-10)">−10°</button><button class="btn" onclick="angGo(0)">0°</button>
+          <button class="btn" onclick="angGo(10)">+10°</button><button class="btn" onclick="angGo(45)">+45°</button>
+          <button class="btn" onclick="angGo(90)">+90°</button><button class="btn" onclick="angGo(180)">180°</button>
+          <input id="angTo" type="number" min="-180" max="180" step="1" value="30" style="width:5em" aria-label="Angle to go to, degrees">
+          <button class="btn primary" onclick="angGo(+$('angTo').value)">Go</button>
+          <button class="btn" onclick="cmd('stop')">Stop</button>
+        </div>
+        <div class="readouts">
+          <div><b id="angHead">–</b><span>heading now, °</span></div>
+          <div><b id="angTarget">–</b><span>target, °</span></div>
+          <div><b id="angErr">–</b><span>off by, °</span></div>
+          <div><b id="angState">–</b><span>doing</span></div>
+        </div>
+        <div class="legend" style="margin-top:12px"><span><i style="background:var(--data-3)"></i>Angle sent °</span><span><i style="background:var(--data-4)"></i>Heading from the MPU-6050 gyro °</span></div>
+        <canvas id="angChart"></canvas>
+        <p class="caption">The last 60 s. The heading is the gyro added up since <b>Zero here</b>.</p>
+      </div>
       <div class="card c6">
         <h3><span>What it's doing</span></h3>
         <div class="readouts">
@@ -503,6 +530,7 @@
                 +60 (both sides). The spread column shows how much distance still moves the reading. Then <button class="btn" onclick="sunSave()">Save the fit</button>
                 <button class="btn" onclick="sunClear()">Start over</button></li>
             </ol>
+            <p class="caption" id="sunSatSay">Saving also sends the fit to the satellite, so it steers on these angles.</p>
             <div class="readouts">
               <div><b id="sunNow">–</b><span>light now, ° (fitted)</span></div>
               <div><b id="sunFw">–</b><span>firmware sun error, °</span></div>
@@ -514,6 +542,30 @@
               <tbody id="sunPts"></tbody></table>
           </div>
         </div>
+      </div>
+      <div class="card c12">
+        <h3><span>Spin calibration: flashlight still, turn the satellite</span></h3>
+        <p class="caption" style="margin-top:0">Quicker than placing the flashlight at each angle. The flashlight stays put and the
+          gyro measures how far the satellite has turned, so every reading on the way round becomes a point at its
+          angle. The points go into the card above (same table, same fit). Turn slowly: the light sensors lag the gyro
+          by about 0.15 s.</p>
+        <ol class="caption steps">
+          <li>Flashlight off: <b>Measure the room</b> in the card above (if you haven't).</li>
+          <li>Point the flashlight at the satellite's <b>front</b> (0°), at sensor height, and hold it still.
+            <button class="btn primary" id="spinGo" onclick="spinStart()">Start (front is 0° now)</button></li>
+          <li>Turn the satellite slowly by hand, about 10°/s: to one side until only one sensor sees the light, back
+            through the front, and on to the other side. Go round two or three times for more points.
+            <button class="btn" id="spinStop" onclick="spinStop()" disabled>Stop and add the points</button>
+            <button class="btn" onclick="spinCancel()">Cancel</button></li>
+        </ol>
+        <div class="readouts">
+          <div><b id="spinAng">–</b><span>light is at, ° (from the gyro)</span></div>
+          <div><b id="spinN">–</b><span>readings so far</span></div>
+          <div><b id="spinCov">–</b><span>angles covered, every 5°</span></div>
+          <div><b id="spinRate">–</b><span>turning, °/s</span></div>
+        </div>
+        <canvas id="spinBins" width="740" height="46" aria-label="Which angles have readings" style="width:100%;max-width:740px;height:auto;display:block;margin-top:8px"></canvas>
+        <div class="ctlsay" id="spinSay">Measure the room, point the flashlight at the front, then Start.</div>
       </div>
       <div class="card c6">
         <h3><span>Light sensors: make all three read alike</span></h3>
@@ -661,7 +713,8 @@ function out(text, cls) {
 // --- charts: the last 60 s, colours from the data tokens
 const WINDOW = 60000;
 const charts = [
-  {series: [['Light angle ° (calibrated)', '--data-4', t => t.light == null ? NaN : t.light], ['Sun error °', '--data-1', t => t.sun], ['Turning °/s', '--data-8', t => t.gyro * 57.2958]]},
+  {series: [['Light angle ° (calibrated)', '--data-4', t => t.light == null ? NaN : t.light],
+      ['Tracked sun error ° (satellite)', '--data-2', t => t.aim == null || t.point === 'search' ? NaN : t.aim], ['Sun error °', '--data-1', t => t.sun], ['Turning °/s', '--data-8', t => t.gyro * 57.2958]]},
   {series: [['Wheel rpm', '--data-4', t => t.wheel], ['Asked rpm', '--data-7', t => t.cmd]]},
   {series: [['Front left lux', '--data-1', t => t.lux[0]], ['Front right lux', '--data-3', t => t.lux[1]], ['Rear lux', '--data-7', t => t.lux[2]]]},
   {series: [['Right wing µW', '--data-8', t => t.wing_uw[0]], ['Left wing µW', '--data-2', t => t.wing_uw[1]]]},
@@ -801,7 +854,7 @@ function tele(t) {
   $('btnEnc').hidden = isN20();
   $('wheelMax').textContent = wheelMax();
   headline();
-  ctlTele(t);
+  ctlTele(t); angTele(t);
   healthSoon();
 }
 
@@ -1183,9 +1236,23 @@ function sunTable() {
   $('sunRange').textContent = m ? `${f(sunEdge(m).lo, 0)} … ${f(sunEdge(m).hi, 0)}` : '–';
   $('sunFitErr').textContent = isFinite(sun.rms) ? f(sun.rms, 1) : '–';
 }
+// What the satellite steers on (pointing.h): the angle at 41 evenly spaced ratios, read back with straight lines.
+// Past the last angle both sensors saw, sunAngle holds the edge, so the table does too.
+const SUNCAL_N = 41, SUNCAL_MIN = 20; // lux over the room on both together: less is no light
+function sunTableFor() {
+  const ang = [];
+  for (let i = 0; i < SUNCAL_N; i++) { const a = sunAngle(-1 + 2 * i / (SUNCAL_N - 1)); ang.push(a && isFinite(a.phi) ? Math.max(-90, Math.min(90, a.phi)) : NaN); }
+  for (let i = 0; i < SUNCAL_N; i++) if (!isFinite(ang[i])) { // gaps take the nearest number
+    let j = 1; while (!isFinite(ang[i - j]) && !isFinite(ang[i + j]) && j < SUNCAL_N) j++;
+    ang[i] = isFinite(ang[i - j]) ? ang[i - j] : ang[i + j];
+  }
+  for (let i = 1; i < SUNCAL_N; i++) ang[i] = Math.max(ang[i], ang[i - 1]); // never backwards
+  return ang.every(isFinite) ? {room: sun.room.map(v => +v.toFixed(1)), min: SUNCAL_MIN, ang: ang.map(a => +a.toFixed(1))} : null;
+}
 function sunSave() {
   if (!sun.curve) { $('sunSay').textContent = 'Nothing fitted yet: readings at two angles at least.'; return; }
-  calSave({light_model: {...sun.model, room: sun.room, rms: sun.rms,
+  if (!sun.room) { $('sunSay').textContent = 'Measure the room first (flashlight off).'; return; }
+  calSave({light_model: {...sun.model, room: sun.room, rms: sun.rms, table: sunTableFor(),
     points: sun.pts.map(({ang, l, r}) => ({ang, l: +l.toFixed(1), r: +r.toFixed(1)}))}});
   const m = sun.model;
   $('sunSay').textContent = `Saved ${sun.pts.length} readings at ${sunGroups().length} angles. Sensors tilted ±${f(m.alpha, 1)}° (skew ${f(m.phi0, 1)}°), right/left gain ${f(m.k, 2)}.`;
@@ -1258,8 +1325,12 @@ function dashArc(t) { // the Dashboard picture: the satellite, green left and or
   const [lx, ly] = sunXY(ang, R - 46, cx, cy); g.fillText((past ? '≥' : '') + f(ang, 0) + '°', lx, ly + 4);
 }
 function sunTele(t) {
+  if (t.suncal != null) $('sunSatSay').textContent = t.suncal
+    ? 'The satellite steers on this calibration (sent when saved and on each connect).'
+    : 'The satellite steers on its own uncalibrated angle: Save the fit to send it this one.';
   const raw = sunRaw(t); sun.lastRaw = raw;
   if (sun.samples) sun.samples.push(raw);
+  if (sun.room) spinTele(t, raw); else if (t.yaw != null) { spin.lastYaw = t.yaw; spin.lastT = t.t; }
   $('sunFw').textContent = f(t.sun, 1);
   sun.fw = t.sun;
   sun.live = null;
@@ -1335,6 +1406,78 @@ $('sunArc').addEventListener('click', ev => {
 $('sunAng').addEventListener('input', sunDraw);
 sunLoad();
 
+// --- spin calibration: the flashlight stays put, the satellite turns, the gyro says where the light is.
+// TEL's yaw is the gyro added up at 100 Hz on the satellite, + anticlockwise from above. Turning the body
+// anticlockwise by y puts a fixed light at -y from the front (to the right), so light angle = -(yaw - yaw0).
+const SPIN_BIN = 5, SPIN_MAX_RATE = 40; // deg; deg/s faster than this is skipped (sensor lag smears it)
+const spin = {on: false, yaw0: 0, samples: [], lastYaw: null, lastT: null, rate: 0};
+function spinWrap(a) { a = ((a + 180) % 360 + 360) % 360 - 180; return a; }
+function spinStart() {
+  if (!connected) { $('spinSay').textContent = 'Not connected.'; return; }
+  if (!sun.room) { $('spinSay').textContent = 'Measure the room first (card above, flashlight off).'; return; }
+  if (!lastTele || lastTele.yaw == null) { $('spinSay').textContent = 'No yaw in the telemetry: the satellite needs the firmware from 2026-12-10 or later.'; return; }
+  Object.assign(spin, {on: true, yaw0: lastTele.yaw, samples: [], lastYaw: null, lastT: null, rate: 0});
+  $('spinGo').disabled = true; $('spinStop').disabled = false;
+  $('spinSay').textContent = 'Recording. Turn the satellite slowly; the flashlight stays where it is.';
+  spinShow();
+}
+function spinCancel() { spin.on = false; spin.samples = []; $('spinGo').disabled = false; $('spinStop').disabled = true; $('spinSay').textContent = 'Cancelled.'; spinShow(); }
+function spinTele(t, raw) {
+  if (t.yaw == null) return;
+  if (spin.lastYaw != null && t.t > spin.lastT) spin.rate = 0.6 * spin.rate + 0.4 * (t.yaw - spin.lastYaw) / ((t.t - spin.lastT) / 1000);
+  spin.lastYaw = t.yaw; spin.lastT = t.t;
+  if (!spin.on) return;
+  const ang = spinWrap(-(t.yaw - spin.yaw0));
+  spin.now = ang;
+  const l = Math.max(0, raw[0] - sun.room[0]), r = Math.max(0, raw[1] - sun.room[1]);
+  if (Math.abs(ang) <= 90 && Math.abs(spin.rate) <= SPIN_MAX_RATE && l + r >= 10) spin.samples.push({ang, l, r});
+  spinShow();
+}
+function spinShow() {
+  $('spinAng').textContent = spin.on && spin.now != null ? f(spin.now, 0) : '–';
+  $('spinN').textContent = spin.on || spin.samples.length ? spin.samples.length : '–';
+  $('spinRate').textContent = spin.lastYaw == null ? '–' : f(Math.abs(spin.rate), 0) + (Math.abs(spin.rate) > SPIN_MAX_RATE ? ' (too fast)' : '');
+  const bins = new Map();
+  for (const s of spin.samples) { const b = Math.round(s.ang / SPIN_BIN) * SPIN_BIN; bins.set(b, (bins.get(b) || 0) + 1); }
+  const total = 180 / SPIN_BIN + 1;
+  $('spinCov').textContent = spin.samples.length ? `${bins.size} of ${total}` : '–';
+  const cv = $('spinBins'); if (!cv) return;
+  const g = cv.getContext('2d'), W = cv.width, H = cv.height, bw = (W - 20) / total;
+  g.clearRect(0, 0, W, H); g.font = '11px ' + css('--sans'); g.textAlign = 'center';
+  for (let i = 0; i < total; i++) {
+    const b = 90 - i * SPIN_BIN, n = bins.get(b) || 0, x = 10 + i * bw; // left (+90) on the left, like the arc
+    g.fillStyle = n ? css('--data-1') : '#e6e6e6'; g.globalAlpha = n ? Math.min(1, 0.3 + n / 6) : 1;
+    g.fillRect(x + 1, 4, bw - 2, 22); g.globalAlpha = 1;
+    if (b % 30 === 0) { g.fillStyle = '#000'; g.fillText((b > 0 ? '+' : '') + b + '°', x + bw / 2, 40); }
+  }
+  if (spin.on && spin.now != null && Math.abs(spin.now) <= 90) {
+    const x = 10 + (90 - spin.now) / SPIN_BIN * bw + bw / 2;
+    g.strokeStyle = '#000'; g.lineWidth = 2; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, 30); g.stroke();
+  }
+}
+function spinStop() {
+  spin.on = false; $('spinGo').disabled = false; $('spinStop').disabled = true;
+  const S = spin.samples;
+  if (S.length < 10) { $('spinSay').textContent = `Only ${S.length} readings with the light seen: turn slower, or bring the flashlight closer.`; spinShow(); return; }
+  // Which way does the gyro count? Left brighter must mean + (left). If the readings say the opposite, flip them.
+  const rho = S.map(s => sunRho(s.l, s.r)), ma = mean(S.map(s => s.ang)), mr = mean(rho);
+  let cov = 0; S.forEach((s, i) => cov += (s.ang - ma) * (rho[i] - mr));
+  const flip = cov < 0;
+  // one reading per 5 degrees per pass: the median of the readings in each bin, so the table stays readable
+  const bins = new Map();
+  for (const s of S) { const a = flip ? -s.ang : s.ang, b = Math.round(a / SPIN_BIN) * SPIN_BIN; if (!bins.has(b)) bins.set(b, []); bins.get(b).push(s); }
+  let added = 0;
+  for (const [b, list] of bins) {
+    const l = median(list.map(s => s.l)), r = median(list.map(s => s.r));
+    sun.pts.push({ang: b, l, r, rho: sunRho(l, r), spin: true}); added++;
+  }
+  sunFit(); sunTable();
+  $('spinSay').textContent = `Added ${added} points (${S.length} readings, ${f(Math.min(...bins.keys()), 0)}° to ${f(Math.max(...bins.keys()), 0)}°) to the card above.` +
+    (flip ? ' The gyro counted the other way round from the sensors, so the angles were flipped.' : '') +
+    ' Check the fit there, then Save the fit.';
+  spin.samples = []; spinShow();
+}
+
 // --- controller: `turn <deg/s>` twice a second while on (+ anticlockwise = left), `turn off` when off
 const ctl = {on: false, dir: 0, speed: 10, timer: null, hist: []};
 function ctlRate() { return ctl.dir * ctl.speed; }
@@ -1365,6 +1508,25 @@ function ctlShow() {
   $('ctlLead').textContent = !connected ? 'Not connected to the satellite: nothing is being sent.'
     : ctl.on ? 'Sent twice a second. Switch off or press STOP to let go.'
     : 'Switch it on, pick a direction and a speed. The satellite turns its body at that rate using the wheel.';
+}
+// --- angle mode (`angle zero`, `angle <deg>`): heading from the gyro
+function angZero() { cmd('angle zero'); }
+function angGo(d) {
+  if (!isFinite(d) || d < -180 || d > 180) return;
+  if (ctl.on) ctlSet(false, true); // its turn repeats would take over
+  cmd('angle ' + Math.round(d * 10) / 10);
+}
+const ang = {hist: []};
+function angTele(t) {
+  if (t.heading == null) return;
+  const holding = t.mode === 'angle';
+  ang.hist.push({at: Date.now(), target: holding ? t.target : null, heading: t.heading});
+  while (ang.hist.length && Date.now() - ang.hist[0].at > 60000) ang.hist.shift();
+  let e = t.target - t.heading; e = ((e + 540) % 360) - 180;
+  $('angHead').textContent = f(t.heading, 1);
+  $('angTarget').textContent = holding ? f(t.target, 1) : '–';
+  $('angErr').textContent = holding ? f(e, 1) : '–';
+  $('angState').textContent = holding ? ({turn: 'turning', locked: 'holding', unloading: 'unloading the wheel', search: 'starting'})[t.point] || t.point : 'idle';
 }
 function ctlTele(t) {
   ctl.hist.push({at: Date.now(), ask: t.mode === 'turn' ? (t.turn || 0) : null, gyro: t.gyro * 57.2958});
@@ -1413,6 +1575,30 @@ function drawCtl() {
   }
 }
 setInterval(drawCtl, 200);
+function drawAng() { // angle sent vs heading, last 60 s, scale fitted to what is on it
+  if ($('pgCtl').hidden) return;
+  const cv = $('angChart'), dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (!w) return;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const now = Date.now(), vals = ang.hist.flatMap(p => [p.target, p.heading]).filter(v => v != null && isFinite(v));
+  const top = Math.min(180, Math.max(20, ...vals.map(Math.abs)) * 1.1);
+  const step = top > 120 ? 90 : top > 60 ? 45 : top > 30 ? 15 : 10;
+  const X = at => 40 + (w - 44) * (1 - (now - at) / 60000), Y = v => h / 2 - (h / 2 - 8) * v / top;
+  g.font = '11px ' + css('--sans'); g.fillStyle = css('--faint'); g.strokeStyle = css('--rule'); g.lineWidth = 1;
+  for (let v = -Math.floor(top / step) * step; v <= top; v += step) { g.beginPath(); g.moveTo(40, Y(v)); g.lineTo(w, Y(v)); g.stroke(); g.fillText((v > 0 ? '+' : '') + v + '°', 2, Y(v) + 4); }
+  for (const [key, col, lw] of [['target', '--data-3', 3], ['heading', '--data-4', 2]]) {
+    g.strokeStyle = css(col); g.lineWidth = lw; g.beginPath(); let prev = null;
+    for (const p of ang.hist) {
+      const v = p[key];
+      if (v == null || !isFinite(v)) { prev = null; continue; }
+      const jump = prev != null && Math.abs(v - prev) > 180; // went round past ±180: don't draw across
+      (prev == null || jump) ? g.moveTo(X(p.at), Y(v)) : g.lineTo(X(p.at), Y(v)); prev = v;
+    }
+    g.stroke();
+  }
+}
+setInterval(drawAng, 200);
 
 // --- health: every part judged from TEL (10/s), HEALTH (1/s) and the last self-test results
 const H = {h: null, hist: [], restartedAt: 0, lastAt: 0};

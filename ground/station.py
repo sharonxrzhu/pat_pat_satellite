@@ -45,6 +45,7 @@ HERE = Path(__file__).resolve().parent
 FLASH_TOOL = HERE.parent / "tools" / "flash_wifi.py"
 SILENT_S = 5.0  # with telemetry on, this long without a byte means the link died quietly: reconnect
 LOGS = HERE / "logs"
+SUNCAL_N = 41  # entries in the satellite's light angle table (pointing.h)
 CAL_FILE = HERE / "calibration.json"  # Calibration tab: light gains, gyro scale; sent back with `set` on connect
 CAL_NAMES = ("gain_left", "gain_right", "gain_rear", "gyro_scale", "servo_r_center", "servo_l_center",
              "servo_r_scale", "servo_l_scale", "servo_r_sign", "servo_l_sign")
@@ -54,7 +55,8 @@ BODY_CAL_FILE = HERE / "body_cal.txt"  # the bottom compass's last calibration, 
 TELE_COLUMNS = ["t", "mode", "point", "motor", "fault", "sun", "gyro", "wheel", "cmd", "volts", "lux_left",
                 "lux_right", "lux_rear", "wing_uw_r", "wing_uw_l", "wing_mv_r", "wing_mv_l", "wing_deg_r",
                 "wing_deg_l", "vbat", "body", "loop_us", "late", "mood", "body_cal", "body_g", "turn", "tired",
-           "touch", "servo_us_r", "servo_us_l", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "imu_c"]
+           "touch", "servo_us_r", "servo_us_l", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "imu_c",
+                "aim", "sun_rate", "yaw", "suncal", "station_time", "heading", "target"]
 
 
 def stamp():
@@ -184,7 +186,9 @@ class BlePort:
 
     async def connect(self, name, scan_s):
         def match(dev, adv):
-            return (adv.local_name or dev.name) == name or NUS_SERVICE in [u.lower() for u in adv.service_uuids]
+            # by name only: other boards nearby can carry the same Nordic UART service (2026-12-10 the station
+            # latched onto "1EFBA2524C1114" twice and heard nothing)
+            return (adv.local_name or dev.name) == name
         dev = await self.BleakScanner.find_device_by_filter(match, timeout=scan_s)
         if not dev:
             raise ConnectionError(f'no "{name}" heard over Bluetooth: is the satellite on, and Bluetooth on for '
@@ -378,7 +382,9 @@ class Link:
                    *t.get("wing_uw", [None] * 2), *t.get("wing_mv", [None] * 2), *t.get("wing_deg", [None] * 2),
                    t.get("vbat"), t.get("body"), t.get("loop_us"), t.get("late"), t.get("mood"), t.get("body_cal"),
                    t.get("body_g"), t.get("turn"), t.get("tired"), t.get("touch"), *t.get("servo_us", [None] * 2),
-                   *t.get("acc", [None] * 3), *t.get("gxy", [None] * 2), t.get("imu_c")]
+                   *t.get("acc", [None] * 3), *t.get("gxy", [None] * 2), t.get("imu_c"),
+                   t.get("aim"), t.get("sun_rate"), t.get("yaw"), t.get("suncal"), f"{time.time():.2f}",
+                   t.get("heading"), t.get("target")]
             self.csv.write(",".join("" if v is None else str(v) for v in row) + "\n")
             return
         self.log.write(f"{datetime.now().isoformat(timespec='seconds')} < {line}\n")
@@ -421,6 +427,24 @@ class Link:
         for name in CAL_NAMES:
             if isinstance(cal.get(name), (int, float)):
                 self.send(f"set {name} {cal[name]:.5f}", quiet=True)
+        self.send_suncal(cal.get("light_model"))
+
+    def send_suncal(self, model):
+        """The flashlight calibration's angle table (Calibration tab), so the satellite steers on real degrees."""
+        t = model.get("table") if isinstance(model, dict) else None
+        try:
+            room, low, ang = [float(v) for v in t["room"]], float(t["min"]), [float(a) for a in t["ang"]]
+        except (TypeError, KeyError, ValueError):
+            return False
+        if len(room) != 2 or len(ang) != SUNCAL_N or any(b < a for a, b in zip(ang, ang[1:])):
+            self.info("light calibration table is the wrong shape: not sent")
+            return False
+        self.send(f"suncal room {room[0]:.0f} {room[1]:.0f} {low:.0f}", quiet=True)
+        for i in range(0, SUNCAL_N, 10):  # the satellite reads lines of up to 127 characters
+            time.sleep(0.05)  # spaced out: the connect burst used to overrun the satellite's receive buffer
+            self.send(f"suncal t {i} " + " ".join(f"{a:.1f}" for a in ang[i:i + 10]), quiet=True)
+        self.send("suncal on", quiet=True)
+        return True
 
     def save_cal(self, values):
         """From the Calibration tab: keep these, and set them on the satellite now."""
@@ -436,6 +460,8 @@ class Link:
             cal["saved"] = datetime.now().isoformat(timespec="seconds")
             CAL_FILE.write_text(json.dumps(cal, indent=2) + "\n")
             self.info(f"light-direction model saved to {CAL_FILE.relative_to(HERE.parent)}")
+            if self.send_suncal(model):
+                self.info("light angle table sent: the satellite now steers on the calibrated angle")
             if not changed:
                 return True
         if not changed:

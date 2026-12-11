@@ -68,6 +68,9 @@
 // BODY_COMPASS 0: the final build does not use it. The firmware never talks to it, `status` says it is off, and
 // `calbody`/`bodycal` refuse. Set to 1 to bring it back. The pointing never used it either way.
 #define BODY_COMPASS 0
+// REAR_LIGHT 0: no rear BH1750 in the build (Nina, 2026-12-10). It is never read, pointing gets 0 for it, so the
+// sun behind reads as dark and the search turns the way the light was last seen going.
+#define REAR_LIGHT 0
 #define ADDR_QMC5883L 0x0D
 #define ADDR_HMC5883L 0x1E
 #define ADDR_QMC5883P 0x2C
@@ -81,8 +84,10 @@
 #define GYRO_SIGN -1.0f // +1 if turning the satellite anticlockwise from above reads positive. Measured 2026-12-07:
                         // clockwise read positive on this satellite, so -1
 #define GYRO_SCALE 1.0764f // full hand turns against a marker read 335.3 and 333.6 deg for 360: this gyro reads 7 % low
-#define WHEEL_SIGN -1.0f // +1 if the encoder counts up when the wheel turns anticlockwise seen from above.
-                         // Measured 2026-12-07 by hand: anticlockwise counted down, so -1
+// +1 if a positive wheel command turns the wheel anticlockwise seen from above (the body then turns clockwise).
+// The 2204: measured 2026-12-07 by hand, the encoder counted down anticlockwise, so -1. The N20: +1, from the first
+// angle steps on 2026-12-10, where -1 turned the body away from its target until the wheel hit its limit.
+#define WHEEL_SIGN (WHEEL_N20 ? 1.0f : -1.0f)
 
 // Bottom compass calibration. `calbody` measures it and prints a "BODYCAL ..." line; the ground station keeps that
 // and sends it back each time it connects. To keep it with no station, paste the numbers after "BODYCAL v1" here:
@@ -96,7 +101,10 @@
 //   step-up: the DRV8833 takes 10.8 V at most. The wheel speed is estimated from the volts, not measured.
 // WHEEL_N20 0: the 2204 gimbal BLDC on the SimpleFOC Mini with the AS5600 (src/motor.c), everything below.
 #define WHEEL_N20 1
-#define N20_RATED_V 6.0f      // ASSUMED: 6 V N20 (720 rpm at 6 V, as tested on the bench). Never driven past this
+#define N20_RATED_V 6.0f      // ASSUMED: 6 V N20 (720 rpm at 6 V, as tested on the bench). Sets the speed model
+// The most the N20 is driven with. Nina asked for 820 rpm (2026-12-10), which takes about 6.8 V: past the rated 6 V,
+// so it runs warmer and wears faster. Back to N20_RATED_V to keep it within its rating.
+#define N20_MAX_V 7.0f
 #define N20_RATED_RPM 720.0f  // output shaft, no load, at N20_RATED_V
 #define N20_START_V 1.2f      // below this the gearbox doesn't start turning (bench: 0.8 V sat still)
 #define N20_SPINUP_S 0.2f     // ASSUMED: time constant of the speed estimate (wheel + flywheel)
@@ -122,7 +130,7 @@
 #define WHEEL_KP 0.3f      // V per rad/s. The simulator uses 0.05, too slow to steer the body
 #define WHEEL_KI 2.0f      // V per rad
 #if WHEEL_N20
-#define WHEEL_LIMIT_RPM 700.0f    // the N20's top speed is 720 rpm at its rated volts
+#define WHEEL_LIMIT_RPM 820.0f    // the N20 at about 6.8 V (N20_MAX_V); 720 rpm at its rated 6 V
 #else
 #define WHEEL_LIMIT_RPM 2000.0f   // pointing never asks for more than this
 #endif
@@ -175,23 +183,30 @@
 
 // --- Sun pointing. Tuned against the simulated plant, not hardware --------------------------------
 #define POINT_HZ 100
-#define KP_ANGLE 1.5f          // turn rate wanted per radian of error, 1/s
 #define KI_RATE 2.0f           // 1/s^2
 #if WHEEL_N20
-// Tuned 2026-12-09 against a model fitted to the N20 bench kicks (sticky bearing, weak wheel): points in 90/90
-// model runs, 179/180 on models it was not tuned on. Old values pointed in 18/90
-#define KP_RATE 10.0f          // body acceleration wanted per rad/s of rate error, 1/s
-#define MAX_RATE 1.0f          // rad/s
+// Bench-tuned 2026-12-10 over Bluetooth on the real satellite (angle mode, untethered): best run +20/-20/+45 deg
+// ended 0.1/2.4/1.0 deg off, but a repeat swung 87 deg past and hit the safety stop, so not repeatable yet.
+// Was KP_ANGLE 1.5, KP_RATE 10, MAX_RATE 1.0, KICK_RPM 800, lock 1.5/3 deg (tuned on the simulated plant)
+#define KP_ANGLE 1.0f          // turn rate wanted per radian of error, 1/s
+#define KP_RATE 20.0f          // body acceleration wanted per rad/s of rate error, 1/s
+#define MAX_RATE 0.5f          // rad/s
 #define SEARCH_RATE 1.0f       // rad/s
 #define POINT_RATCHET 1        // unload by winding the wheel to the far side, then kick across (pointing.h)
+#define KICK_RPM 760.0f        // a stuck body gets a wheel step this big (pointing.h kick_rpm). Bench 2026-12-10:
+                               // 600 rpm didn't move it, 700 moved it 1-4 deg, 800 swung it 175 deg
+#define LOCK_ENTER_DEG 3.0f    // close enough: stop correcting
+#define LOCK_LEAVE_DEG 6.0f    // drifted away: correct again
 #else
+#define KP_ANGLE 1.5f          // turn rate wanted per radian of error, 1/s
 #define KP_RATE 5.0f           // body acceleration wanted per rad/s of rate error, 1/s
 #define MAX_RATE 0.6f          // rad/s
 #define SEARCH_RATE 0.4f       // rad/s
 #define POINT_RATCHET 0
-#endif
+#define KICK_RPM 0.0f          // the 2204's encoder loop turns slow pushes into torque: no kicks
 #define LOCK_ENTER_DEG 1.5f    // close enough: stop correcting
 #define LOCK_LEAVE_DEG 3.0f    // drifted away: correct again
+#endif
 #define BLEED_RATE (WHEEL_N20 ? 40.0f : 20.0f) // rad/s^2, top speed for slowing the wheel against bearing friction
 #define DARK_LUX 80.0f         // ASSUMED: below this on every sensor there is no sun
 #define AUTO_POINT 0           // 1 starts pointing by itself at power-on, with no laptop attached

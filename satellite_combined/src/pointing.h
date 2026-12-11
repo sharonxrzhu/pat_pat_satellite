@@ -21,6 +21,31 @@ typedef struct {
 // reads room light whenever the bulb is in front, so it gets taken off both.
 sun_t sun_estimate(float left, float right, float rear, float dark_lux);
 
+// The flashlight calibration from the station's Calibration tab, which replaces the atan2 above when loaded.
+// With the room light taken off each sensor, rho = (L - R) / (L + R) goes from -1 (only the right one sees it)
+// to +1 (only the left), whatever the brightness or distance. The station measured which angle each rho means
+// and sends the answer as a table at SUNCAL_N evenly spaced rho, which is read back with straight lines between
+// them. Past the last angle the station recorded, the table holds the edge.
+#define SUNCAL_N 41
+typedef struct {
+    bool on;
+    float room[2];       // lux, left and right, measured with the flashlight off
+    float min;           // lux above the room on both together: less than this is no light
+    float ang[SUNCAL_N]; // rad, + to the left, at rho = -1 + 2 i / (SUNCAL_N - 1), never decreasing
+} suncal_t;
+extern suncal_t suncal;
+float suncal_angle(float rho); // rad
+
+// How hard each light reading pulls the tracked sun angle, rad/s (pointing.c). Lower is smoother, higher notices
+// a moved light sooner. 3 by default; `set track_w` changes it live.
+extern float track_w;
+
+// Kick (the N20 on a sticky bearing, measured 2026-12-10): the bearing holds until the wheel's speed changes by about
+// 700 rpm at once, and a slow push only fills the wheel. So when the body is stuck and has to move, the wheel is
+// stepped by kick_rpm at once and the rate loop takes over as soon as the body moves. 0: the old slow push instead.
+// `set kick <rpm>` live.
+extern float kick_rpm;
+
 typedef struct {
     float kp_angle, kp_rate, ki_rate;
     float max_rate, search_rate;
@@ -48,6 +73,12 @@ typedef struct {
     float search_dir;
     float last_error_sign;
     float unload_sign; // which side the wheel was on when unloading began
+    float kick_wait;   // s left to see whether the last kick freed the body
+    float stuck_s;     // s the body has been stuck with no kick possible
+    // Tracker: the sun's angle and how fast it moves, carried between light readings by the gyro (pointing.c)
+    bool tracking;
+    float aim;      // rad, the tracked sun error: what the controller steers on while the sun is ahead
+    float sun_rate; // rad/s, how fast the sun itself moves (seen from above, anticlockwise +)
 } pointing_t;
 
 void pointing_init(pointing_t *p, const pointing_cfg_t *cfg);
@@ -57,3 +88,7 @@ void pointing_reset(pointing_t *p, float wheel_speed);
 
 // One control step. `gyro` is the body rate, rad/s. Returns the wheel speed to ask for.
 float pointing_step(pointing_t *p, float left, float right, float rear, float gyro, float dt);
+
+// The same controller steering on an angle error that is already known, rad (+ = turn anticlockwise): a heading from
+// the gyro in angle mode (`angle <deg>`), instead of the sun from the light sensors.
+float pointing_step_angle(pointing_t *p, float error, float gyro, float dt);

@@ -101,7 +101,7 @@
 sensors_t sensors;
 float light_gain[3] = {1.0f, 1.0f, 1.0f};
 float gyro_scale = GYRO_SCALE;
-volatile bool part_on[PART_COUNT] = {true, true, true, true, true, true, true, LED_ON_AT_START, BUZZER_ON_AT_START};
+volatile bool part_on[PART_COUNT] = {true, true, REAR_LIGHT, true, true, true, true, LED_ON_AT_START, BUZZER_ON_AT_START};
 const char *const part_names[PART_COUNT] = {"left", "right", "rear", "battery", "wheel", "wings", "oled", "led", "buzzer"};
 
 // The SDK's timeout covers the whole transfer, not each byte. A 129-byte OLED page takes 2.9 ms at 400 kHz, so a

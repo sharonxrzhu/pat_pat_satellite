@@ -101,6 +101,7 @@ class Sat:
         self.turn_rate = 0.0   # deg/s asked, + anticlockwise
         self.turn_at = 0.0     # when `turn` last came
         self.gyro = 0.0        # deg/s, + anticlockwise
+        self.yaw = 0.0  # deg, the gyro added up, like the firmware's TEL "yaw"
         self.idle_since = None
         self.tired = 0.0
         self.broken = set()   # `fake break <part>`: lets the Health page's red states be tried without hardware
@@ -143,6 +144,7 @@ class Sat:
             self.target = -sun * 20
         else:
             sun = 90 * math.sin(s / 10)
+        self.yaw += self.gyro * 0.1  # telemetry steps are about 0.1 s apart
         if self.mode == "turn":
             fresh = time.time() - self.turn_at < 1.5
             want = self.turn_rate if fresh else 0.0
@@ -172,7 +174,7 @@ class Sat:
                 "wing_deg": self.wings[:], "wing_state": ["holding", "holding"],
                 "touch": int(self.ms() % 9000 < 700), "servo_us": [round(1500 + 10 * self.wings[0]), round(1500 - 10 * self.wings[1])],
                 "acc": [round(random.gauss(0.01, 0.004), 3), round(random.gauss(-0.02, 0.004), 3), round(random.gauss(1.0, 0.004), 3)],
-                "gxy": [round(random.gauss(0.3, 0.05), 2), round(random.gauss(-0.4, 0.05), 2)], "imu_c": 27.4,
+                "gxy": [round(random.gauss(0.3, 0.05), 2), round(random.gauss(-0.4, 0.05), 2)], "imu_c": 27.4, "yaw": round(self.yaw, 2),
                 "vbat": None if "ina" in self.broken else round(7.82 + random.gauss(0, 0.01), 2),
                 "ibat": None if "ina" in self.broken else round((0.62 if self.mode != "idle" else 0.18) + random.gauss(0, 0.01), 3),
                 "body": 0.0, "body_cal": 0, "body_g": 0, "body_sat": 0, "calbody": 0,

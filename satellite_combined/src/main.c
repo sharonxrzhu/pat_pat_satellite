@@ -41,7 +41,7 @@
 #define TICK_US (1000000 / POINT_HZ)
 #define LOW_BATTERY_TICKS POINT_HZ // one second below the cutoff
 
-typedef enum { MODE_IDLE, MODE_WHEEL, MODE_POINT, MODE_TURN } run_mode_t; // [combined] MODE_TURN: body turns at a set rate
+typedef enum { MODE_IDLE, MODE_WHEEL, MODE_POINT, MODE_TURN, MODE_ANGLE } run_mode_t; // [combined] MODE_TURN: body turns at a set rate
 
 static pointing_t point;
 static wing_t wing_right, wing_left;
@@ -78,7 +78,7 @@ static void beep(int ms) {
 static void lights_and_sound(uint32_t ms) {
     bool on;
     if (motor.state == MOTOR_FAULT || low_battery) on = (ms / 125) % 2;
-    else if (mode == MODE_POINT && point.state == POINT_LOCKED) on = true;
+    else if ((mode == MODE_POINT || mode == MODE_ANGLE) && point.state == POINT_LOCKED) on = true;
     else on = (ms / 500) % 2;
     gpio_put(PIN_LED, on && part_on[PART_LED]);
 
@@ -148,7 +148,7 @@ static void start_pointing(void) {
 }
 
 static const char *state_names[] = {"off", "aligning", "running", "fault"};
-static const char *mode_names[] = {"idle", "wheel", "point", "turn"};
+static const char *mode_names[] = {"idle", "wheel", "point", "turn", "angle"};
 static const char *point_names[] = {"search", "turn", "locked", "unloading"};
 static const char *wing_names[] = {"holding", "tracking", "dark", "sweeping"};
 
@@ -225,7 +225,9 @@ static struct {
 } settings[] = {
     {"kp_angle", &point.cfg.kp_angle}, {"kp_rate", &point.cfg.kp_rate},     {"ki_rate", &point.cfg.ki_rate},
     {"max_rate", &point.cfg.max_rate}, {"search", &point.cfg.search_rate},  {"bleed", &point.cfg.bleed_rate},
-    {"dark", &point.cfg.dark_lux},     {"wing_dark", &wing_right.cfg.dark_uw},
+    {"dark", &point.cfg.dark_lux},     {"track_w", &track_w}, {"kick", &kick_rpm},
+    {"lock_enter", &point.cfg.lock_enter}, {"lock_leave", &point.cfg.lock_leave}, // rad
+    {"wing_dark", &wing_right.cfg.dark_uw},
     {"wing_noise", &wing_right.cfg.noise}, {"wing_period", &wing_right.cfg.period_s},
     {"wing_settle", &wing_right.cfg.settle_s},
     // calibration (Calibration tab): checked against the limits in set_value
@@ -243,6 +245,19 @@ static struct {
     float rad;
     uint32_t start_ms;
 } turncal;
+// The gyro added up at 100 Hz since boot, + anticlockwise from above: the station's spin calibration of the light
+// sensors reads it from TEL ("yaw", degrees, never wrapped) instead of adding up 5 Hz samples itself.
+static float yaw_rad;
+// Angle mode (`angle <deg>`): the heading is yaw_rad from where `angle zero` was, and the body turns to angle_target
+// and holds it there. The gyro alone: it drifts with the gyro's leftover bias (`calgyro` first), about 2 deg a minute.
+static float yaw_zero, angle_target;
+static float angle_worst; // rad: how far off it may get before angle mode gives up (turning the wrong way)
+static float heading_rad(void) {
+    float h = fmodf(yaw_rad - yaw_zero, TWO_PI_F);
+    if (h > TWO_PI_F / 2) h -= TWO_PI_F;
+    if (h < -TWO_PI_F / 2) h += TWO_PI_F;
+    return h;
+}
 
 static void set_value(const char *name, const char *text) {
     for (size_t i = 0; i < sizeof settings / sizeof settings[0]; i++) {
@@ -344,6 +359,29 @@ static void run_command(char *line) {
         print_status();
     } else if (!strcmp(word, "point")) {
         start_pointing();
+    } else if (!strcmp(word, "angle")) {
+        // angle zero: where the body points now is 0. angle <deg>: turn to that heading (+ anticlockwise) and hold it
+        if (arg && !strcmp(arg, "zero")) {
+            yaw_zero = yaw_rad;
+            angle_target = 0.0f;
+            printf("angle: heading is 0 here\n");
+        } else if (arg) {
+            float d = strtof(arg, NULL);
+            if (!isfinite(d) || d < -180.0f || d > 180.0f) printf("refused: angle goes from -180 to 180 deg\n");
+            else if (!sensors.gyro_ok) printf("refused: gyro not answering\n");
+            else if (battery_ready()) {
+                angle_target = d * DEG_TO_RAD;
+                float off = fabsf(remainderf(angle_target - heading_rad(), TWO_PI_F));
+                angle_worst = off + 45.0f * DEG_TO_RAD;
+                if (mode != MODE_ANGLE) pointing_reset(&point, motor.state == MOTOR_RUN ? motor.speed * WHEEL_SIGN : 0.0f);
+                motor.want_run = true;
+                mode = MODE_ANGLE;
+                printf("angle: to %.1f deg (now %.1f)\n", d, heading_rad() * RAD_TO_DEG);
+            }
+        } else {
+            printf("angle: heading %.1f deg, target %.1f, %s\n", heading_rad() * RAD_TO_DEG, angle_target * RAD_TO_DEG,
+                   mode == MODE_ANGLE ? point_names[point.state] : "not holding");
+        }
     } else if (!strcmp(word, "wheel") && arg) {
         float rpm = strtof(arg, NULL);
         if (!isfinite(rpm)) rpm = 0.0f; // `wheel nan` would get through the clamp
@@ -432,6 +470,43 @@ static void run_command(char *line) {
             printf("calbody: turn the body slowly by hand, one full turn and a bit, on the stand. It stops by itself "
                    "(or `calbody done`, `calbody stop`)\n");
         }
+    } else if (!strcmp(word, "suncal")) {
+        // From the station's Calibration tab, sent on connect (see pointing.h):
+        //   suncal room <left lux> <right lux> <min lux>
+        //   suncal t <first index> <deg> <deg> ...   (the 41 angles, a few per line: the line is 128 characters)
+        //   suncal on | off
+        static uint64_t got; // which table entries have arrived
+        if (arg && !strcmp(arg, "room")) {
+            float v[3] = {-1, -1, -1};
+            v[0] = arg2 ? strtof(arg2, NULL) : -1;
+            for (int n = 1; n < 3; n++) {
+                char *tok = strtok(NULL, " ");
+                if (tok) v[n] = strtof(tok, NULL);
+            }
+            if (v[0] >= 0 && v[1] >= 0 && v[2] > 0) {
+                suncal.room[0] = v[0], suncal.room[1] = v[1], suncal.min = v[2];
+                printf("suncal: room %.0f / %.0f lux, light from %.0f lux\n", v[0], v[1], v[2]);
+            } else printf("suncal: room <left> <right> <min>\n");
+        } else if (arg && !strcmp(arg, "t") && arg2) {
+            long i = strtol(arg2, NULL, 10);
+            for (char *tok; i >= 0 && i < SUNCAL_N && (tok = strtok(NULL, " ")); i++) {
+                suncal.ang[i] = strtof(tok, NULL) * DEG_TO_RAD;
+                got |= 1ull << i;
+            }
+        } else if (arg && !strcmp(arg, "on")) {
+            bool ok = got == (1ull << SUNCAL_N) - 1 && suncal.min > 0;
+            for (int i = 1; ok && i < SUNCAL_N; i++) ok = suncal.ang[i] >= suncal.ang[i - 1];
+            suncal.on = ok;
+            printf(ok ? "suncal: on, %.0f to %.0f deg\n" : "suncal: not on, the table is incomplete or goes backwards\n",
+                   suncal.ang[0] * RAD_TO_DEG, suncal.ang[SUNCAL_N - 1] * RAD_TO_DEG);
+        } else if (arg && !strcmp(arg, "off")) {
+            suncal.on = false;
+            got = 0;
+            printf("suncal: off, back to the uncalibrated angle\n");
+        } else {
+            printf("suncal %s: room %.0f / %.0f lux, min %.0f, %d of %d angles\n", suncal.on ? "on" : "off", suncal.room[0],
+                   suncal.room[1], suncal.min, __builtin_popcountll(got), SUNCAL_N);
+        }
     } else if (!strcmp(word, "bodycal")) {
         // bodycal <ax> <ay> <cx> <cy> <w00> <w01> <w11> <sign> <zero>: the numbers of a BODYCAL line, from the station
         if (!arg) {
@@ -492,7 +567,7 @@ static void run_command(char *line) {
         set_value(arg, arg2);
     } else {
         printf("commands: status, point, wheel <rpm>, stop, wings on|off, solar on|off, wing r|l <deg>, clear, log on|off, "
-               "part [name on|off], calgyro, turncal start|done|stop, calbody [zero|done|stop], bodycal [numbers], beep [ms], set <name> <value>, test [name], tele on [hz]|off, wifi, ota, ping, "
+               "part [name on|off], calgyro, turncal start|done|stop, calbody [zero|done|stop], bodycal [numbers], suncal [room|t|on|off], angle zero|<deg>, beep [ms], set <name> <value>, test [name], tele on [hz]|off, wifi, ota, ping, "
                "mood <idle|search|turn|happy|worried|startled|tired|fault|auto>, screen on [hz]|off, face xinrong|nina, turn <deg/s>|off\n");
     }
 }
@@ -580,8 +655,26 @@ static void control_step(void) {
     } else if (mode == MODE_POINT) {
         float left = SUN_SIGN > 0.0f ? motor.lux_left : motor.lux_right;
         float right = SUN_SIGN > 0.0f ? motor.lux_right : motor.lux_left;
-        float cmd = pointing_step(&point, left, right, sensors.lux_rear, sensors.gyro * GYRO_SIGN, 1.0f / POINT_HZ);
+        float cmd = pointing_step(&point, left, right, REAR_LIGHT ? sensors.lux_rear : 0.0f, sensors.gyro * GYRO_SIGN, 1.0f / POINT_HZ);
         // Hold still while the motor is still aligning
+        if (motor.state == MOTOR_RUN) {
+            motor.target = cmd * WHEEL_SIGN;
+        } else {
+            pointing_reset(&point, wheel);
+            motor.target = 0.0f;
+        }
+    } else if (mode == MODE_ANGLE) { // heading from the gyro -> the pointing controller
+        float err = angle_target - heading_rad();
+        if (err > TWO_PI_F / 2) err -= TWO_PI_F; // the short way round
+        if (err < -TWO_PI_F / 2) err += TWO_PI_F;
+        // Getting 45 deg further off than when it was asked: something turns it the wrong way (WHEEL_SIGN, GYRO_SIGN)
+        if (fabsf(err) > angle_worst && fabsf(err) < TWO_PI_F / 2 - 0.1f) {
+            stop();
+            printf("angle: %.0f deg off, 45 more than at the start (overshot, or turning the wrong way): motor off\n",
+                   err * RAD_TO_DEG);
+            return;
+        }
+        float cmd = pointing_step_angle(&point, err, sensors.gyro * GYRO_SIGN, 1.0f / POINT_HZ);
         if (motor.state == MOTOR_RUN) {
             motor.target = cmd * WHEEL_SIGN;
         } else {
@@ -605,7 +698,7 @@ static void control_step(void) {
     static int gyro_bad, light_bad;
     gyro_bad = sensors.gyro_ok ? 0 : gyro_bad + 1;
     light_bad = motor.left_ok && motor.right_ok ? 0 : light_bad + 1;
-    if (((mode == MODE_POINT || mode == MODE_TURN) && gyro_bad > POINT_HZ / 5) ||
+    if (((mode == MODE_POINT || mode == MODE_TURN || mode == MODE_ANGLE) && gyro_bad > POINT_HZ / 5) ||
         (mode == MODE_POINT && light_bad > POINT_HZ / 5)) {
         stop();
         printf("%s stopped answering, motor off\n", gyro_bad ? "gyro" : "front light sensor");
@@ -798,7 +891,7 @@ static mood_t choose_mood(uint32_t ms) {
     if (low_battery || tired) return MOOD_TIRED; // [combined] tired from use when there is no divider
     if (fabsf(motor.speed) * RAD_TO_RPM > STARTLED_RPM) return MOOD_STARTLED;
     if (mode == MODE_IDLE) return MOOD_IDLE;
-    if (mode == MODE_WHEEL || mode == MODE_TURN) return MOOD_TURN;
+    if (mode == MODE_WHEEL || mode == MODE_TURN || mode == MODE_ANGLE) return MOOD_TURN;
     if (point.state == POINT_LOCKED) return MOOD_HAPPY;
     if (searching) return ms - search_since > WORRIED_AFTER_MS ? MOOD_WORRIED : MOOD_SEARCH;
     return MOOD_TURN;
@@ -845,7 +938,7 @@ static void tele_line(uint32_t ms) {
            "\"loop_us\":%lu,\"late\":%lu,\"mood\":\"%s\","
            "\"turn\":%.1f,\"solar\":%d,\"compass\":%d,\"vbat_sense\":%d,\"tired\":%.0f,\"is_tired\":%d,"
            "\"remote\":%d,\"face\":\"%s\",\"touch\":%d,\"servo_us\":[%.0f,%.0f],"
-           "\"acc\":[%.3f,%.3f,%.3f],\"gxy\":[%.2f,%.2f],\"imu_c\":%.1f}\n",
+           "\"acc\":[%.3f,%.3f,%.3f],\"gxy\":[%.2f,%.2f],\"imu_c\":%.1f,\"yaw\":%.2f,\"suncal\":%d,\"aim\":%.2f,\"sun_rate\":%.2f,\"heading\":%.1f,\"target\":%.1f}\n",
            (unsigned long)ms, mode_names[mode], point_names[point.state], state_names[motor.state],
            motor_fault_name(motor.fault), point.sun.error * RAD_TO_DEG, sensors.gyro * GYRO_SIGN,
            motor.speed * WHEEL_SIGN * RAD_TO_RPM, motor.target * WHEEL_SIGN * RAD_TO_RPM, motor.volts, motor.lux_left, motor.lux_right,
@@ -857,7 +950,8 @@ static void tele_line(uint32_t ms) {
            eyes_mood_names[current_mood], remote_rate * RAD_TO_DEG, sensors.solar_on, BODY_COMPASS, VBAT_SENSE,
            tiredness, tired, REMOTE_ENABLE, nina_eyes ? "nina" : "xinrong", gpio_get(PIN_TOUCH), servo_pulse_us[0],
            servo_pulse_us[1], sensors.accel[0], sensors.accel[1], sensors.accel[2], sensors.gyro_xy[0], sensors.gyro_xy[1],
-           sensors.imu_temp);
+           sensors.imu_temp, yaw_rad * RAD_TO_DEG, suncal.on, point.aim * RAD_TO_DEG,
+           point.sun_rate * RAD_TO_DEG, heading_rad() * RAD_TO_DEG, angle_target * RAD_TO_DEG);
 }
 
 static const char *read_reset_reason(void) {
@@ -955,6 +1049,7 @@ int main(void) {
         .ratchet = POINT_RATCHET,
     };
     pointing_init(&point, &cfg);
+    kick_rpm = KICK_RPM;
 
     eyes_draw(frame, MOOD_IDLE, 0.0f, to_ms_since_boot(get_absolute_time()));
     for (int page = 0; page < 8; page++) oled_send_page(frame, page);
@@ -981,6 +1076,7 @@ int main(void) {
         motor.core0_alive = tick;
         sensors_read_gyro();
         if (turncal.on) turncal.rad += sensors.gyro * GYRO_SIGN / POINT_HZ;
+        yaw_rad += sensors.gyro * GYRO_SIGN / POINT_HZ;
         if (tick % 10 == 5) sensors_read_imu();
         if (tick % 2 == 0) sensors_read_rear();
         else sensors_read_body();

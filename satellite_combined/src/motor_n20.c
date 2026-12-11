@@ -148,7 +148,7 @@ static void tick(void) {
         if (t > lim) t = lim;
         if (t < -lim) t = -lim;
         v = t / top * N20_RATED_V;
-        float vmax = fminf(N20_RATED_V, motor.vbus);
+        float vmax = fminf(N20_MAX_V, motor.vbus);
         if (v > vmax) v = vmax;
         if (v < -vmax) v = -vmax;
         set_volts(v);
