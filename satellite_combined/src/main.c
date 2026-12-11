@@ -161,7 +161,8 @@ static void print_status(void) {
     printf("oled: %s, %lu writes failed\n", sensors.oled_ok ? "answered" : "not answering", (unsigned long)sensors.oled_errors);
     printf("i2c0 %lu Hz%s, i2c1 %lu Hz%s, last reset: %s\n", (unsigned long)i2c0_baud,
            sensors.i2c0_clear ? "" : " (was stuck low at start)", (unsigned long)motor.i2c1_baud,
-           motor.i2c1_clear ? "" : " (was stuck low at start)", reset_reason);
+           motor.i2c1_clear ? "" : " (stuck low)", reset_reason);
+    printf("i2c1 light sensor recoveries while running: %lu\n", (unsigned long)motor.i2c1_recoveries);
 #if VBAT_SENSE
 #if VBAT_INA219
     if (sensors.battery_ok)
@@ -225,7 +226,7 @@ static struct {
 } settings[] = {
     {"kp_angle", &point.cfg.kp_angle}, {"kp_rate", &point.cfg.kp_rate},     {"ki_rate", &point.cfg.ki_rate},
     {"max_rate", &point.cfg.max_rate}, {"search", &point.cfg.search_rate},  {"bleed", &point.cfg.bleed_rate},
-    {"dark", &point.cfg.dark_lux},     {"track_w", &track_w}, {"kick", &kick_rpm}, {"unload_at", &unload_at}, {"lost_hold", &lost_hold},
+    {"dark", &point.cfg.dark_lux},     {"track_w", &track_w}, {"kick", &kick_rpm}, {"unload_at", &unload_at}, {"light_sign", &light_sign}, {"lost_hold", &lost_hold},
     {"lock_enter", &point.cfg.lock_enter}, {"lock_leave", &point.cfg.lock_leave}, // rad
     {"wing_dark", &wing_right.cfg.dark_uw},
     {"wing_noise", &wing_right.cfg.noise}, {"wing_period", &wing_right.cfg.period_s},
@@ -1050,6 +1051,7 @@ int main(void) {
     };
     pointing_init(&point, &cfg);
     kick_rpm = KICK_RPM;
+    light_sign = LIGHT_SIGN;
 
     eyes_draw(frame, MOOD_IDLE, 0.0f, to_ms_since_boot(get_absolute_time()));
     for (int page = 0; page < 8; page++) oled_send_page(frame, page);

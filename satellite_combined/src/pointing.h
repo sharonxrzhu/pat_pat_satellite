@@ -48,6 +48,10 @@ extern float kick_rpm;
 // With kicks: a wheel past this fraction of its limit, with the body barely moving, is wound back to rest so the
 // next kick has room (bench 2026-12-10: over a sequence the wheel crept to its limit). `set unload_at` live.
 extern float unload_at;
+// Which way a positive light angle turns the body: +1 or -1. Follow the light turned away from it on the bench
+// (2026-12-11) with the spin-calibration table as it was, so the measured light angle is multiplied by this.
+// `set light_sign -1` live; LIGHT_SIGN in config.h at start-up.
+extern float light_sign;
 // Following a moving light (a flashlight swung back and forth): when it slips out of the sensors' view, keep
 // steering on where the tracker says it went for this long before searching. `set lost_hold` (s) live.
 extern float lost_hold;

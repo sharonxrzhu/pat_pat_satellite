@@ -27,6 +27,8 @@
 #define BH_CONTINUOUS_LOW_RES 0x13 // new reading about every 16 ms
 #define BH_LUX_PER_COUNT (1.0f / 1.2f)
 #define BH_PERIOD_TICKS 100        // 20 ms at 5 kHz
+#define RECOVER_AFTER 50           // failed reads in a row (1 s) before setting a sensor up again
+#define RECOVER_GAP_TICKS 10000    // 2 s at 5 kHz between tries
 
 #define CORE0_QUIET_TICKS 2500     // half a second
 #define TICK_S (FOC_PERIOD_US * 1e-6f)
@@ -39,6 +41,7 @@ static uint16_t pwm_top;
 static struct {
     float speed; // estimate, rad/s
     uint32_t light_tick;
+    uint32_t fails[2], since_recover; // failed reads in a row per front sensor; ticks since the last try
     uint32_t core0_seen, core0_quiet;
 } m;
 
@@ -87,17 +90,45 @@ static bool light_read(uint8_t addr, volatile float *lux) {
     return true;
 }
 
+// A sensor whose power or plug came loose (J8 on the bench, 2026-12-10) comes back powered down, and an unpowered
+// one holds SDA low and takes the bus with it. While running: a sensor failing for a second is set up again; both
+// failing frees the bus (9 clocks and a STOP, i2c_bus_clear) and starts I2C1 again. Nothing frees SDA held by an
+// unpowered chip: that needs the plug fixed.
+static void i2c1_restart(void) {
+    i2c_deinit(I2C_BUS);
+    motor.i2c1_clear = i2c_bus_clear(PIN_SDA1, PIN_SCL1);
+    i2c_init(I2C_BUS, I2C1_HZ);
+    gpio_set_function(PIN_SDA1, GPIO_FUNC_I2C);
+    gpio_set_function(PIN_SCL1, GPIO_FUNC_I2C);
+    gpio_pull_up(PIN_SDA1);
+    gpio_pull_up(PIN_SCL1);
+}
+
+static void lights_recover(void) {
+    if (++m.since_recover < RECOVER_GAP_TICKS) return;
+    bool left_bad = part_on[PART_LEFT] && m.fails[0] >= RECOVER_AFTER;
+    bool right_bad = part_on[PART_RIGHT] && m.fails[1] >= RECOVER_AFTER;
+    if (!left_bad && !right_bad) return;
+    m.since_recover = 0;
+    motor.i2c1_recoveries++;
+    bool all_bad = (left_bad || !part_on[PART_LEFT]) && (right_bad || !part_on[PART_RIGHT]);
+    if (all_bad) i2c1_restart();
+    if (left_bad && light_setup(ADDR_BH_FRONT_LEFT)) m.fails[0] = 0;
+    if (right_bad && light_setup(ADDR_BH_FRONT_RIGHT)) m.fails[1] = 0;
+}
+
 static void lights_tick(void) {
     float lux;
+    lights_recover();
     if (!part_on[PART_LEFT]) motor.lux_left = 0.0f; // switched off: not read
     if (!part_on[PART_RIGHT]) motor.lux_right = 0.0f;
     if (m.light_tick == 0 && part_on[PART_LEFT]) {
-        if ((motor.left_ok = light_read(ADDR_BH_FRONT_LEFT, &lux))) motor.lux_left = lux * light_gain[0];
-        else motor.light_errors[0]++;
+        if ((motor.left_ok = light_read(ADDR_BH_FRONT_LEFT, &lux))) motor.lux_left = lux * light_gain[0], m.fails[0] = 0;
+        else motor.light_errors[0]++, m.fails[0]++;
     }
     if (m.light_tick == BH_PERIOD_TICKS / 2 && part_on[PART_RIGHT]) {
-        if ((motor.right_ok = light_read(ADDR_BH_FRONT_RIGHT, &lux))) motor.lux_right = lux * light_gain[1];
-        else motor.light_errors[1]++;
+        if ((motor.right_ok = light_read(ADDR_BH_FRONT_RIGHT, &lux))) motor.lux_right = lux * light_gain[1], m.fails[1] = 0;
+        else motor.light_errors[1]++, m.fails[1]++;
     }
     if (++m.light_tick >= BH_PERIOD_TICKS) m.light_tick = 0;
 }

@@ -80,6 +80,8 @@
 #define ADDR_BH_FRONT_LEFT 0x23  // on I2C1
 
 // --- Signs. Check each one on the bench (README "Bring-up"), then flip what is wrong --------------
+#define LIGHT_SIGN -1.0f // which way a positive light angle turns the body (pointing.h light_sign). -1: bench 2026-12-11,
+                         // Follow the light turned away with +1 and follows with -1 (spin-calibration table of 12-10)
 #define SUN_SIGN 1.0f   // +1 if a torch on the sensor called left reads a positive sun error (checked 2026-12-07: +1)
 #define GYRO_SIGN -1.0f // +1 if turning the satellite anticlockwise from above reads positive. Measured 2026-12-07:
                         // clockwise read positive on this satellite, so -1

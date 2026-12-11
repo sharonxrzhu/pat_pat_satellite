@@ -56,7 +56,8 @@ typedef struct {
     volatile uint32_t enc_errors;  // failed encoder reads since power-on
     volatile uint32_t light_errors[2]; // failed front light reads since power-on: left, right
     uint32_t i2c1_baud; // I2C1 speed the SDK set
-    bool i2c1_clear;    // SDA and SCL both high at start-up
+    bool i2c1_clear;    // SDA and SCL both high at start-up, or after the last recovery
+    uint32_t i2c1_recoveries; // times the light sensors were set up again, or the bus freed, while running
     volatile uint32_t overruns;
 } motor_shared_t;
 

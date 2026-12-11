@@ -22,6 +22,7 @@ static float signf(float v);
 float track_w = 3.0f;
 float kick_rpm = 0.0f; // set from KICK_RPM at start-up (main.c)
 float unload_at = 0.6f;
+float light_sign = 1.0f; // set from LIGHT_SIGN at start-up (main.c)
 float lost_hold = 0.8f;
 #define SLOW_RATE 0.05f // rad/s, about 3 deg/s: slow enough to wind the wheel down
 #define STILL_FOR 0.15f // s stuck before a kick: a body reversing passes through 0 for a tick (bench 2026-12-10)
@@ -57,7 +58,7 @@ static sun_t sun_calibrated(float left, float right, float rear, float dark_lux)
     float front = left > right ? left : right;
     bool behind = rear >= dark_lux && rear > front;
     if (l + r < suncal.min && !behind) return s;
-    s.error = l + r > 0.0f ? suncal_angle((l - r) / (l + r)) : 0.0f;
+    s.error = light_sign * (l + r > 0.0f ? suncal_angle((l - r) / (l + r)) : 0.0f);
     s.view = behind ? SUN_BEHIND : SUN_AHEAD;
     return s;
 }
@@ -72,7 +73,7 @@ sun_t sun_estimate(float left, float right, float rear, float dark_lux) {
     if (left < room) room = left;
     if (right < room) room = right;
 
-    s.error = atan2f(left - right, (left - room) + (right - room));
+    s.error = light_sign * atan2f(left - right, (left - room) + (right - room));
     s.view = rear > front ? SUN_BEHIND : SUN_AHEAD;
     return s;
 }
@@ -125,8 +126,10 @@ static void track(pointing_t *p, float gyro, float dt) {
     // Past the calibrated edge only one sensor sees the light and the reading holds at the edge: it only says the
     // sun is at least that far out, so an estimate further out is left alone.
     if (suncal.on) {
-        if (seen >= suncal.ang[SUNCAL_N - 1] - TRACK_EDGE && miss < 0.0f) miss = 0.0f;
-        if (seen <= suncal.ang[0] + TRACK_EDGE && miss > 0.0f) miss = 0.0f;
+        float hi = light_sign > 0.0f ? suncal.ang[SUNCAL_N - 1] : -suncal.ang[0]; // the calibrated range's ends,
+        float lo = light_sign > 0.0f ? suncal.ang[0] : -suncal.ang[SUNCAL_N - 1]; // the right way round
+        if (seen >= hi - TRACK_EDGE && miss < 0.0f) miss = 0.0f;
+        if (seen <= lo + TRACK_EDGE && miss > 0.0f) miss = 0.0f;
     }
     p->aim += 2.0f * track_w * miss * dt; // critically damped: gains 2 w and w^2
     p->sun_rate = clampf(p->sun_rate + track_w * track_w * miss * dt, -TRACK_MAX_RATE, TRACK_MAX_RATE);
