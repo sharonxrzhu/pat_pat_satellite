@@ -45,6 +45,12 @@ extern float track_w;
 // stepped by kick_rpm at once and the rate loop takes over as soon as the body moves. 0: the old slow push instead.
 // `set kick <rpm>` live.
 extern float kick_rpm;
+// With kicks: a wheel past this fraction of its limit, with the body barely moving, is wound back to rest so the
+// next kick has room (bench 2026-12-10: over a sequence the wheel crept to its limit). `set unload_at` live.
+extern float unload_at;
+// Following a moving light (a flashlight swung back and forth): when it slips out of the sensors' view, keep
+// steering on where the tracker says it went for this long before searching. `set lost_hold` (s) live.
+extern float lost_hold;
 
 typedef struct {
     float kp_angle, kp_rate, ki_rate;
@@ -75,6 +81,11 @@ typedef struct {
     float unload_sign; // which side the wheel was on when unloading began
     float kick_wait;   // s left to see whether the last kick freed the body
     float stuck_s;     // s the body has been stuck with no kick possible
+    float still_s;     // s the gyro has read stuck without a break (a reversal passes through 0 for one tick)
+    float slow_s;      // s the body has been slower than SLOW_RATE without a break
+    float lost_s;      // s the light has been out of view while following it (lost_hold)
+    float sat_s;       // s the wheel has sat at its limit
+    float gyro_f;      // gyro smoothed (GYRO_TAU): the wheel near full speed shakes the raw reading by 5-11 deg/s
     // Tracker: the sun's angle and how fast it moves, carried between light readings by the gyro (pointing.c)
     bool tracking;
     float aim;      // rad, the tracked sun error: what the controller steers on while the sun is ahead

@@ -451,14 +451,19 @@
           <input id="angTo" type="number" min="-180" max="180" step="1" value="30" style="width:5em" aria-label="Angle to go to, degrees">
           <button class="btn primary" onclick="angGo(+$('angTo').value)">Go</button>
           <button class="btn" onclick="cmd('stop')">Stop</button>
+          <button class="btn primary" onclick="angFollow()" title="Zero the heading here, then turn to follow the light (point mode)">Follow the light</button>
         </div>
+        <p class="caption"><b>Follow the light</b> zeroes the heading where it points now, then steers on the two front
+          light sensors: swing a flashlight slowly back and forth in front of it and it turns after it. The orange line
+          is then where it thinks the light is. If the light slips out of view it keeps turning the way the light went for
+          a moment (<code>set lost_hold</code>), then searches. Needs the light calibration (Calibration tab).</p>
         <div class="readouts">
           <div><b id="angHead">–</b><span>heading now, °</span></div>
-          <div><b id="angTarget">–</b><span>target, °</span></div>
+          <div><b id="angTarget">–</b><span id="angTargetLbl">target, °</span></div>
           <div><b id="angErr">–</b><span>off by, °</span></div>
           <div><b id="angState">–</b><span>doing</span></div>
         </div>
-        <div class="legend" style="margin-top:12px"><span><i style="background:var(--data-3)"></i>Angle sent °</span><span><i style="background:var(--data-4)"></i>Heading from the MPU-6050 gyro °</span></div>
+        <div class="legend" style="margin-top:12px"><span><i style="background:var(--data-3)"></i>Angle sent, or where the light is when following °</span><span><i style="background:var(--data-4)"></i>Heading from the MPU-6050 gyro °</span></div>
         <canvas id="angChart"></canvas>
         <p class="caption">The last 60 s. The heading is the gyro added up since <b>Zero here</b>.</p>
       </div>
@@ -1511,6 +1516,11 @@ function ctlShow() {
 }
 // --- angle mode (`angle zero`, `angle <deg>`): heading from the gyro
 function angZero() { cmd('angle zero'); }
+function angFollow() {
+  if (ctl.on) ctlSet(false, true); // its turn repeats would take over
+  cmd('angle zero');
+  setTimeout(() => cmd('point'), 300);
+}
 function angGo(d) {
   if (!isFinite(d) || d < -180 || d > 180) return;
   if (ctl.on) ctlSet(false, true); // its turn repeats would take over
@@ -1520,13 +1530,19 @@ const ang = {hist: []};
 function angTele(t) {
   if (t.heading == null) return;
   const holding = t.mode === 'angle';
-  ang.hist.push({at: Date.now(), target: holding ? t.target : null, heading: t.heading});
+  // Following the light (point mode): where it thinks the light is = heading + the tracked light angle
+  const following = t.mode === 'point', seen = following && t.point !== 'search' && t.aim != null;
+  const wrap = v => ((v + 540) % 360) - 180;
+  const target = holding ? t.target : seen ? wrap(t.heading + t.aim) : null;
+  ang.hist.push({at: Date.now(), target, heading: t.heading});
   while (ang.hist.length && Date.now() - ang.hist[0].at > 60000) ang.hist.shift();
-  let e = t.target - t.heading; e = ((e + 540) % 360) - 180;
+  const e = target != null ? wrap(target - t.heading) : null;
   $('angHead').textContent = f(t.heading, 1);
-  $('angTarget').textContent = holding ? f(t.target, 1) : '–';
-  $('angErr').textContent = holding ? f(e, 1) : '–';
-  $('angState').textContent = holding ? ({turn: 'turning', locked: 'holding', unloading: 'unloading the wheel', search: 'starting'})[t.point] || t.point : 'idle';
+  $('angTargetLbl').textContent = following ? 'light at, °' : 'target, °';
+  $('angTarget').textContent = target != null ? f(target, 1) : '–';
+  $('angErr').textContent = e != null ? f(e, 1) : '–';
+  const doing = {turn: 'turning', locked: 'holding', unloading: 'unloading the wheel', search: holding ? 'starting' : 'looking for the light'};
+  $('angState').textContent = holding || following ? (following && t.point === 'turn' ? 'following' : doing[t.point] || t.point) : 'idle';
 }
 function ctlTele(t) {
   ctl.hist.push({at: Date.now(), ask: t.mode === 'turn' ? (t.turn || 0) : null, gyro: t.gyro * 57.2958});

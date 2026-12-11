@@ -21,10 +21,19 @@ static float signf(float v);
 // instead of trailed. Critically damped, about 0.5 s to settle.
 float track_w = 3.0f;
 float kick_rpm = 0.0f; // set from KICK_RPM at start-up (main.c)
+float unload_at = 0.6f;
+float lost_hold = 0.8f;
+#define SLOW_RATE 0.05f // rad/s, about 3 deg/s: slow enough to wind the wheel down
+#define STILL_FOR 0.15f // s stuck before a kick: a body reversing passes through 0 for a tick (bench 2026-12-10)
+#define SLOW_FOR 0.5f   // s slow before winding the wheel down
+#define KICK_MOVING 0.15f // rad/s, about 9 deg/s: the kick has freed the body
+#define GYRO_TAU 0.25f    // s, smoothing for the still/slow/bleed decisions only (the rate loop uses the raw gyro)
+#define SAT_FOR 1.0f      // s at the wheel limit before winding it down whatever the gyro says
 #define KICK_WAIT 0.4f // s: the N20 takes about 0.2 s to get there, then the body either moves or doesn't
 #define KICK_RPM_TO_RAD 0.104719755f                  // rad/s, `set track_w` (pointing.h)
 #define TRACK_JUMP (40.0f * 0.0174533f) // rad: a reading this far from the estimate starts it again (light moved)
-#define TRACK_MAX_RATE 0.2f            // rad/s, about 11 deg/s: the fastest light it will believe
+#define TRACK_MAX_RATE 0.5f            // rad/s, about 29 deg/s: the fastest light it will believe (a hand-swung
+                                       // flashlight; was 0.2 for the sun alone)
 #define TRACK_EDGE (0.5f * 0.0174533f) // rad: this near the calibrated edge, the reading only says "at least"
 #define LOCK_RATE 0.01f                // rad/s, about 0.6 deg/s: a sun moving faster than this is followed, not locked on
 
@@ -86,6 +95,11 @@ void pointing_reset(pointing_t *p, float wheel_speed) {
     p->unload_sign = 1.0f;
     p->kick_wait = 0.0f;
     p->stuck_s = 0.0f;
+    p->still_s = 0.0f;
+    p->slow_s = 0.0f;
+    p->sat_s = 0.0f;
+    p->gyro_f = 0.0f;
+    p->lost_s = 0.0f;
     p->tracking = false;
     p->aim = 0.0f;
     p->sun_rate = 0.0f;
@@ -186,6 +200,16 @@ static float steer(pointing_t *p, float gyro, float dt);
 
 float pointing_step(pointing_t *p, float left, float right, float rear, float gyro, float dt) {
     p->sun = sun_estimate(left, right, rear, p->cfg.dark_lux);
+    // A moving light slips out of view now and then (past the sensors' edge, or a fast swing): for lost_hold, steer
+    // on where the tracker says it went (its own rate, minus the body's) instead of giving up and searching
+    if (p->sun.view == SUN_NONE && p->tracking && p->lost_s < lost_hold) {
+        p->lost_s += dt;
+        p->aim += (p->sun_rate - gyro) * dt;
+        p->sun.view = SUN_AHEAD;
+        p->sun.error = p->aim;
+        return steer(p, gyro, dt);
+    }
+    if (p->sun.view != SUN_NONE) p->lost_s = 0.0f;
     track(p, gyro, dt);
     return steer(p, gyro, dt);
 }
@@ -203,6 +227,7 @@ float pointing_step_angle(pointing_t *p, float error, float gyro, float dt) {
 static float steer(pointing_t *p, float gyro, float dt) {
     const pointing_cfg_t *c = &p->cfg;
     p->rate_cmd = choose_rate(p);
+    p->gyro_f += (gyro - p->gyro_f) * dt / (GYRO_TAU + dt);
 
     // With kicks, the wheel sits near its limit right after one: there it just stays at the limit while the body
     // moves, and the kick itself winds the wheel over when it has no room (steer). Unloading mid-turn stopped turns.
@@ -210,7 +235,7 @@ static float steer(pointing_t *p, float gyro, float dt) {
     if (may_unload && fabsf(p->wheel_cmd) > UNLOAD_START * c->wheel_limit) start_unload(p);
 
     if (p->state == POINT_LOCKED || p->state == POINT_UNLOAD) {
-        bleed_wheel(p, gyro, dt);
+        bleed_wheel(p, kick_rpm > 0.0f ? p->gyro_f : gyro, dt);
         return p->wheel_cmd;
     }
 
@@ -224,12 +249,24 @@ static float steer(pointing_t *p, float gyro, float dt) {
     // Only from a wheel near rest, and the wait runs its full length: a twitch mid-kick used to end it early and
     // fire a second kick with no room, which unloaded (bench, 2026-12-10)
     if (kick_rpm > 0.0f) {
+        p->still_s = fabsf(p->gyro_f) < STUCK_RATE ? p->still_s + dt : 0.0f;
+        p->slow_s = fabsf(p->gyro_f) < SLOW_RATE ? p->slow_s + dt : 0.0f;
+        p->sat_s = fabsf(p->wheel_cmd) > 0.98f * c->wheel_limit ? p->sat_s + dt : 0.0f;
+        if (p->sat_s > SAT_FOR && p->kick_wait <= 0.0f) { // pinned at the limit: no use to anyone
+            p->sat_s = 0.0f;
+            start_unload(p);
+            return p->wheel_cmd;
+        }
         if (p->kick_wait > 0.0f) {
             p->kick_wait -= dt;
-            return p->wheel_cmd; // the wheel gets there and the body goes or not: steer after
+            // Once the body is really moving, steer (and brake) at once: with the changed wheel it reached
+            // 178 deg/s within the wait and flew 75 deg past (bench 2026-12-10). A twitch can't fire a second kick
+            // any more (STILL_FOR), so ending the wait early is safe.
+            if (fabsf(gyro) > KICK_MOVING) p->kick_wait = 0.0f;
+            else return p->wheel_cmd; // the wheel gets there and the body goes or not: steer after
         }
         float kick = kick_rpm * KICK_RPM_TO_RAD;
-        if (stuck && p->rate_cmd != 0.0f && fabsf(p->wheel_cmd) < 0.3f * c->wheel_limit) {
+        if (p->still_s > STILL_FOR && p->rate_cmd != 0.0f && fabsf(p->wheel_cmd) < 0.3f * c->wheel_limit) {
             float dir = -signf(p->rate_cmd); // the wheel goes the other way
             p->wheel_cmd = clampf(p->wheel_cmd + dir * kick, -c->wheel_limit, c->wheel_limit);
             p->rate_integral = 0.0f;
@@ -237,9 +274,14 @@ static float steer(pointing_t *p, float gyro, float dt) {
             p->stuck_s = 0.0f;
             return p->wheel_cmd;
         }
+        // Wheel far from rest and the body barely moving: wind it back to rest now, before it hits the limit
+        if (p->slow_s > SLOW_FOR && fabsf(p->wheel_cmd) > unload_at * c->wheel_limit) {
+            start_unload(p);
+            return p->wheel_cmd;
+        }
         // Stuck with the wheel far from rest: after a while, wind it back to rest (slowly, the bearing holds) to
         // kick again
-        p->stuck_s = stuck && p->rate_cmd != 0.0f ? p->stuck_s + dt : 0.0f;
+        p->stuck_s = fabsf(p->gyro_f) < STUCK_RATE && p->rate_cmd != 0.0f ? p->stuck_s + dt : 0.0f;
         if (p->stuck_s > 1.5f) {
             p->stuck_s = 0.0f;
             start_unload(p);

@@ -190,11 +190,12 @@
 // Was KP_ANGLE 1.5, KP_RATE 10, MAX_RATE 1.0, KICK_RPM 800, lock 1.5/3 deg (tuned on the simulated plant)
 #define KP_ANGLE 1.0f          // turn rate wanted per radian of error, 1/s
 #define KP_RATE 20.0f          // body acceleration wanted per rad/s of rate error, 1/s
-#define MAX_RATE 0.5f          // rad/s
-#define SEARCH_RATE 1.0f       // rad/s
+#define MAX_RATE 0.3f          // rad/s (0.5 until the wheel change, 2026-12-10)
+#define SEARCH_RATE 0.3f       // rad/s, the same as MAX_RATE: faster flung the changed wheel (was 1.0)
 #define POINT_RATCHET 1        // unload by winding the wheel to the far side, then kick across (pointing.h)
-#define KICK_RPM 760.0f        // a stuck body gets a wheel step this big (pointing.h kick_rpm). Bench 2026-12-10:
-                               // 600 rpm didn't move it, 700 moved it 1-4 deg, 800 swung it 175 deg
+#define KICK_RPM 700.0f        // a stuck body gets a wheel step this big (pointing.h kick_rpm). Bench 2026-12-10:
+                               // 600 rpm didn't move it, 700 moved it 1-4 deg, 800 swung it 175 deg. After the
+                               // wheel change: 700 frees it, and it spins up to 270 deg/s at 800
 #define LOCK_ENTER_DEG 3.0f    // close enough: stop correcting
 #define LOCK_LEAVE_DEG 6.0f    // drifted away: correct again
 #else

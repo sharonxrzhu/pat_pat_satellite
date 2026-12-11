@@ -18,6 +18,7 @@
 static int checks, failed;
 static bool trace;
 static bool fly_angle; // fly(): steer on a heading from the gyro (angle mode) instead of the lights
+static float swing_amp, swing_period; // fly(): the light also swings back and forth (rad, s), a hand-held flashlight
 #define CHECK(ok, ...) do { checks++; if (!(ok)) { failed++; printf("  FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static float noise(float size) {
@@ -97,6 +98,8 @@ typedef struct {
     float worst_after;  // degrees, after settling
     float peak_wheel;   // rpm
     float final_wheel;  // rpm
+    float rms_late;     // degrees, rms error over the second half
+    float worst_late;   // degrees, worst error over the second half
 } run_t;
 
 // sun_drift is rad/s, for a satellite going round the dome.
@@ -111,13 +114,21 @@ static run_t fly(float start_deg, float seconds, plant_t p, float sun, float roo
     float sun_angle = start_deg * DEG, wheel_cmd = 0, volts = 0, speed_est = 0;
     lights_t seen = lights(sun_angle, sun, room);
     float gyro_bias = 0.002f;
-    run_t r = {0, 0, 0, 0, 0};
+    run_t r = {0, 0, 0, 0, 0, 0, 0};
+    double sq_late = 0;
+    long n_late = 0;
     const float dt = 0.0005f;
     long steps = (long)(seconds / dt);
     float out_since = 0, heading_est = 0;
     for (long i = 0; i < steps; i++) {
         float t = (float)i * dt;
-        float err = wrap_pi(sun_angle + sun_drift * t - p.heading);
+        float swing = swing_period > 0 ? swing_amp * sinf(2 * PI_F * t / swing_period) : 0.0f;
+        float err = wrap_pi(sun_angle + sun_drift * t + swing - p.heading);
+        if (t > seconds / 2) {
+            sq_late += (double)(err / DEG) * (err / DEG);
+            n_late++;
+            if (fabsf(err / DEG) > r.worst_late) r.worst_late = fabsf(err / DEG);
+        }
         if (i % 40 == 0) seen = lights(err, sun, room); // sensors refresh every 20 ms
         if (i % 2 == 0) { // 1 kHz wheel loop
             float rel = p.wheel - p.body;
@@ -147,6 +158,7 @@ static run_t fly(float start_deg, float seconds, plant_t p, float sun, float roo
     }
     r.final_err = wrap_pi(sun_angle + sun_drift * seconds - p.heading) / DEG;
     r.final_wheel = (p.wheel - p.body) / RPM_TO_RAD;
+    r.rms_late = n_late ? (float)sqrt(sq_late / n_late) : 0.0f;
     (void)out_since; (void)quiet;
     return r;
 }
@@ -417,6 +429,31 @@ static void test_angle(void) {
     fly_angle = false;
 }
 
+// Point mode following a flashlight swung back and forth in front of it (the light's own rate is up to
+// 2 pi amp / period). The tracker learns the light's rate and the controller turns with it.
+static void test_follow(void) {
+    printf("following a light swung back and forth\n");
+    static const struct { float amp, period; } sw[] = {{20, 12}, {25, 10}, {40, 16}};
+    for (size_t k = 0; k < sizeof sw / sizeof sw[0]; k++) {
+        for (int b = 0; b < 2; b++) {
+            float drag = b == 0 ? 0.2f : 1.0f;
+            calibrate_for(100);
+            swing_amp = sw[k].amp * DEG;
+            swing_period = sw[k].period;
+            srand(311 + (unsigned)k * 7 + (unsigned)b);
+            run_t r = fly(0, 4 * sw[k].period, plant(1, drag, 5), 3000, 100, 0, false);
+            float peak = 2 * PI_F * sw[k].amp / sw[k].period;
+            printf("  +-%2.0f deg every %2.0f s (up to %4.1f deg/s), %-9s: rms %5.1f deg, worst %5.1f deg, wheel peak %4.0f rpm\n",
+                   sw[k].amp, sw[k].period, peak, b == 0 ? "seals out" : "sealed", r.rms_late, r.worst_late, r.peak_wheel);
+            // It has to stay with the light: the light never ends up out of view (about 45 deg off) and on average
+            // it's a good deal closer than the swing itself
+            CHECK(r.worst_late < 40 && r.rms_late < 0.5f * sw[k].amp, "follow +-%.0f/%.0f s %s: rms %.1f worst %.1f",
+                  sw[k].amp, sw[k].period, b == 0 ? "seals out" : "sealed", r.rms_late, r.worst_late);
+        }
+    }
+    swing_amp = swing_period = 0;
+}
+
 static void test_closed_loop(void) {
     printf("closed loop on the Studio plant. Firmware numbers stay fixed, the plant changes\n");
     for (size_t i = 0; i < sizeof scenarios / sizeof scenarios[0]; i++) {
@@ -524,6 +561,7 @@ int main(int argc, char **argv) {
     test_suncal();
     test_track();
     test_angle();
+    test_follow();
     test_closed_loop();
     test_wings();
     printf("%d checks, %d failed\n", checks, failed);

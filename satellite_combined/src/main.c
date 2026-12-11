@@ -225,7 +225,7 @@ static struct {
 } settings[] = {
     {"kp_angle", &point.cfg.kp_angle}, {"kp_rate", &point.cfg.kp_rate},     {"ki_rate", &point.cfg.ki_rate},
     {"max_rate", &point.cfg.max_rate}, {"search", &point.cfg.search_rate},  {"bleed", &point.cfg.bleed_rate},
-    {"dark", &point.cfg.dark_lux},     {"track_w", &track_w}, {"kick", &kick_rpm},
+    {"dark", &point.cfg.dark_lux},     {"track_w", &track_w}, {"kick", &kick_rpm}, {"unload_at", &unload_at}, {"lost_hold", &lost_hold},
     {"lock_enter", &point.cfg.lock_enter}, {"lock_leave", &point.cfg.lock_leave}, // rad
     {"wing_dark", &wing_right.cfg.dark_uw},
     {"wing_noise", &wing_right.cfg.noise}, {"wing_period", &wing_right.cfg.period_s},
