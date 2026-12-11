@@ -323,7 +323,13 @@ class Link:
             buf = b""
             last_rx = time.time()
             try:
+                last_ping = 0.0
                 while True:
+                    if self.args.ble and time.time() - last_ping > 2:
+                        # a blank line every 2 s: the satellite hangs up after 10 s without one, so a Mac that
+                        # went away never leaves it "connected" and silent
+                        last_ping = time.time()
+                        self.port.write(b"\n")
                     chunk = self.port.read(1.0)
                     if chunk:
                         last_rx = time.time()
@@ -617,6 +623,11 @@ def main():
                 link.send(line)
         except KeyboardInterrupt:
             pass
+        if link.port:
+            try:
+                link.port.close()
+            except Exception:
+                pass
         return
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(link))
@@ -628,6 +639,15 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        # Let go of the Bluetooth link: macOS otherwise holds it for a minute or two after we exit, and the
+        # satellite doesn't advertise while it thinks it is connected, so the next start can't find it
+        port = link.port
+        if port:
+            try:
+                port.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

@@ -20,6 +20,10 @@
 
 #define TX_SIZE 8192 // Bluetooth is slower than Wi-Fi: about 10-20 kB/s on a Mac
 #define RX_SIZE 256
+// The station sends a blank line every 2 s. If nothing comes for this long, the Mac has gone without the link
+// closing (seen 2026-12-10: the satellite went on "connected", silent and not advertising), so hang up.
+#define STATION_SILENT_MS 10000
+#define SEND_STUCK_MS 2000 // a send slot asked for and never given: ask again
 
 static struct {
     bool on;
@@ -32,6 +36,7 @@ static struct {
     uint32_t dropped;
     btstack_context_callback_registration_t send_request;
     bool send_pending;
+    uint32_t pending_ms, heard_ms;
     btstack_packet_callback_registration_t hci_callback;
 } b = {.con = HCI_CON_HANDLE_INVALID};
 
@@ -100,6 +105,7 @@ static void can_send(void *context) {
 static void request_send(void) {
     if (b.send_pending || !b.listening || b.tx_tail == b.tx_head) return;
     b.send_pending = true;
+    b.pending_ms = to_ms_since_boot(get_absolute_time());
     b.send_request.callback = can_send;
     nordic_spp_service_server_request_can_send_now(&b.send_request, b.con);
 }
@@ -116,6 +122,7 @@ static void forget_station(void) {
 static void spp_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size) {
     if (type == RFCOMM_DATA_PACKET) { // the station sent text
         (void)channel;
+        b.heard_ms = to_ms_since_boot(get_absolute_time());
         for (uint16_t i = 0; i < size; i++) {
             uint32_t next = (b.rx_head + 1) % RX_SIZE;
             if (next == b.rx_tail) break;
@@ -129,6 +136,7 @@ static void spp_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_
     case GATTSERVICE_SUBEVENT_SPP_SERVICE_CONNECTED:
         b.con = gattservice_subevent_spp_service_connected_get_con_handle(packet);
         b.listening = true;
+        b.heard_ms = to_ms_since_boot(get_absolute_time());
         printf("ground station connected over Bluetooth\n");
         printf("hello Pat Pat satellite, firmware " __DATE__ " " __TIME__ "\n");
         request_send();
@@ -196,6 +204,15 @@ void ble_print_status(void) {
 }
 
 void ble_poll(void) {
+    if (b.listening) {
+        uint32_t now = to_ms_since_boot(get_absolute_time());
+        if (now - b.heard_ms > STATION_SILENT_MS && b.con != HCI_CON_HANDLE_INVALID) {
+            b.heard_ms = now;
+            gap_disconnect(b.con); // DISCONNECTION_COMPLETE then forgets the station and advertising starts again
+            return;
+        }
+        if (b.send_pending && now - b.pending_ms > SEND_STUCK_MS) b.send_pending = false;
+    }
     request_send(); // new output since the last poll: ask BTstack for a slot
 }
 
