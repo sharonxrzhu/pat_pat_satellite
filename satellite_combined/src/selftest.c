@@ -207,9 +207,9 @@ static void test_light(void) {
     else result("light.rear", "FAIL", "rear BH1750 (J6) not answering");
     // the front pair are on core 1's bus: use what it last read
     if (motor.right_ok) result("light.front_right", "PASS", "%.0f lux", motor.lux_right);
-    else result("light.front_right", "FAIL", "front right BH1750 (J8, 0x23 on I2C1) not answering");
+    else result("light.front_right", "FAIL", "front right BH1750 (J8, 0x5C on I2C1: ADDR to 3V3?) not answering");
     if (motor.left_ok) result("light.front_left", "PASS", "%.0f lux", motor.lux_left);
-    else result("light.front_left", "FAIL", "front left BH1750 (J15, 0x5C on I2C1: ADDR to 3V3?) not answering");
+    else result("light.front_left", "FAIL", "front left BH1750 (J15, 0x23 on I2C1: ADDR open) not answering");
 }
 
 static void judge_magnet(const char *name, uint8_t st, uint8_t agc, uint16_t mag, float angle_deg) {

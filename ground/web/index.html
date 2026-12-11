@@ -1211,9 +1211,9 @@ function judgeAll() {
     }
   };
   part('left', 'Front left light (BH1750)', 'I2C1 0x5C · J15 · read every 20 ms', [/^light\.front_left$/],
-    ['Not answering (ADDR pin, wiring)', 'Saturated at 54 612 lux', 'Reads 0 while the others see light', 'Identical to another sensor (address clash)', 'Stuck value', 'Read errors'], light('left', 0, 'front left', '0x5C', 1, 'J15'));
+    ['Not answering (ADDR pin, wiring)', 'Saturated at 54 612 lux', 'Reads 0 while the others see light', 'Identical to another sensor (address clash)', 'Stuck value', 'Read errors'], light('left', 0, 'front left', '0x23', 1, 'J15'));
   part('right', 'Front right light (BH1750)', 'I2C1 0x23 · J8 · read every 20 ms', [/^light\.front_right$/],
-    ['Not answering (ADDR pin, wiring)', 'Saturated at 54 612 lux', 'Reads 0 while the others see light', 'Identical to another sensor (address clash)', 'Stuck value', 'Read errors'], light('right', 1, 'front right', '0x23', 1, 'J8'));
+    ['Not answering (ADDR pin, wiring)', 'Saturated at 54 612 lux', 'Reads 0 while the others see light', 'Identical to another sensor (address clash)', 'Stuck value', 'Read errors'], light('right', 1, 'front right', '0x5C', 1, 'J8'));
   part('rear', 'Rear light (BH1750)', 'I2C0 0x23 · J6', [/^light\.rear$/, /^i2c0\.23$/],
     ['Not answering', 'Saturated at 54 612 lux (raw 65535)', 'Reads 0 while the others see light', 'Stuck value', 'Read errors'], light('rear', 2, 'rear', '0x23', 0, 'J6'));
 

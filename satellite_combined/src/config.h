@@ -71,8 +71,10 @@
 #define ADDR_QMC5883L 0x0D
 #define ADDR_HMC5883L 0x1E
 #define ADDR_QMC5883P 0x2C
-#define ADDR_BH_FRONT_RIGHT 0x23 // on I2C1
-#define ADDR_BH_FRONT_LEFT 0x5C  // on I2C1
+// 2026-12-10, checked one at a time on the bench: the left sensor (green side) has ADDR open, the right one
+// (orange side) has ADDR to 3V3
+#define ADDR_BH_FRONT_RIGHT 0x5C // on I2C1
+#define ADDR_BH_FRONT_LEFT 0x23  // on I2C1
 
 // --- Signs. Check each one on the bench (README "Bring-up"), then flip what is wrong --------------
 #define SUN_SIGN 1.0f   // +1 if a torch on the sensor called left reads a positive sun error (checked 2026-12-07: +1)
